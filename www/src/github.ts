@@ -48,7 +48,8 @@ export function loadGitUserCaveatIssues() {
    });
 }
 
-const RAW_GITHUB_BASE = "https://raw.githubusercontent.com/tsiemens/acb/master";
+// HEAD resolves to the repo's default branch, so this is independent of its name.
+const RAW_GITHUB_BASE ="https://raw.githubusercontent.com/tsiemens/acb/HEAD";
 
 function parseAcbVersionFromAppRs(text: string): string | null {
    const match = /ACB_APP_VERSION:\s*&str\s*=\s*"([^"]+)"/.exec(text);
