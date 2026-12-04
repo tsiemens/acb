@@ -1,6 +1,6 @@
-# CLAUDE.md
+# AGENTS.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This file provides guidance to coding agents when working with code in this repository.
 
 ## What This Project Is
 
@@ -80,3 +80,7 @@ Integration tests live in `tests/` and test end-to-end rendering, FX rate loadin
 - **Decimal arithmetic**: Uses `rust_decimal` throughout. Custom wrapper types (`PosDecimal`, `GreaterEqualZeroDecimal`, etc.) in `src/util/decimal.rs` enforce invariants.
 - **Async**: Uses `async-std` (not tokio). Tests use `async_std::task::block_on`.
 - **Formatting**: `.rustfmt.toml` configures rustfmt. Run `make rustfmt` before submitting PRs. Some line-width allowances are made for unit tests.
+
+## Git
+
+- Do not add `Co-Authored-By` or other attribution lines to commit messages.
