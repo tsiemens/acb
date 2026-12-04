@@ -62,10 +62,10 @@ test-py:
 	make -C py test
 
 rustfmt:
-	rustfmt --config-path . `find src tests acb_wasm www -type f -name '*.rs'`
+	rustfmt --config-path . `find src tests acb_wasm www -name node_modules -prune -o -type f -name '*.rs' -print`
 
 check-rustfmt:
-	rustfmt --check --config-path . `find src tests acb_wasm www -type f -name '*.rs'`
+	rustfmt --check --config-path . `find src tests acb_wasm www -name node_modules -prune -o -type f -name '*.rs' -print`
 
 install:
 	cargo install --path .

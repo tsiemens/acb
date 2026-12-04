@@ -5,7 +5,7 @@ use super::basic::SError;
 /// a browser, we need multiple http libraries right now because they don't
 /// all quite work in all cases, particularly because of inconsistent CORS mode
 /// support. This can also be used to avoid compilation conflicts for library
-/// incompatabilities, like surf/stdweb and wasm-bindgen.
+/// incompatabilities between native HTTP clients and wasm-bindgen.
 ///
 /// async_trait is required to be able to instantiate a Box<dyn HttpRequester>
 /// of this. This is because rust doesn't have full native support for returning Futures
@@ -42,14 +42,17 @@ pub mod standalone {
     #[async_trait::async_trait(?Send)]
     impl HttpRequester for StandaloneAppRequester {
         async fn get(&self, url: &str) -> Result<String, SError> {
-            // Use surf, because it has no dependence on tokio, so
-            // we can more simply run this under async_std::block_on
-            // rather than the entirety of main needing to use tokio runtime.
-            //
-            // Though realistically, we could also use reqwest::blocking, since
-            // this only _has_ to be actually async for wasm, which is using web-sys.
-            let body_text =
-                surf::get(url).recv_string().await.map_err(|e| format!("{}", e))?;
+            // ureq is a blocking client with no tokio dependency. Run it on
+            // async_std's blocking thread pool so it doesn't stall the executor.
+            // (This only _has_ to be actually async for wasm, which uses web-sys.)
+            let url = url.to_string();
+            let body_text = async_std::task::spawn_blocking(move || {
+                ureq::get(&url)
+                    .call()
+                    .and_then(|mut resp| resp.body_mut().read_to_string())
+                    .map_err(|e| format!("{}", e))
+            })
+            .await?;
             Ok(body_text)
         }
     }
