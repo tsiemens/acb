@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 use rust_decimal::Decimal;
@@ -13,12 +13,10 @@ use crate::{
         },
         Affiliate, SFLInput,
     },
-    util::decimal::{GreaterEqualZeroDecimal, LessEqualZeroDecimal, PosDecimal},
+    util::decimal::LessEqualZeroDecimal,
 };
 
-use super::{
-    CurrencyAndExchangeRate, PortfolioSecurityStatus, Security, Tx, TxDelta,
-};
+use super::{PortfolioSecurityStatus, Security, Tx, TxDelta};
 
 type Warning = String;
 
@@ -166,42 +164,44 @@ pub fn affiliate_positions_as_of(
 const SHARE_BALANCE_ZERO_WARNING: &str =
     "Share balance at the end of the summarized period was zero";
 
+/// Summarizes an affiliate's position as a single Balance (its share balance
+/// and total ACB), dated at its latest summarized tx, when the balance was
+/// actually held. Being dated within the summarized period is fine, since a
+/// Balance is not an acquisition for superficial loss purposes.
+///
+/// Zero share balances are omitted (with a warning).
 fn make_simple_summary_txs(pos: &AffiliatePosition) -> (Vec<Tx>, Vec<Warning>) {
-    // All one TX. No capital gains yet.
     let status = &pos.status;
-    if let Ok(share_balance) = PosDecimal::try_from(*status.share_balance) {
-        let summary_tx = Tx {
-            security: status.security.clone(),
-            // Use same day for TradeDate and SettlementDate, since this is not
-            // a real trade, and has no exchange rate to depend on the trade date.
-            trade_date: pos.as_of,
-            settlement_date: pos.as_of,
-            action_specifics: super::TxActionSpecifics::Buy(super::BuyTxSpecifics {
-                shares: share_balance,
-                amount_per_share: match status.total_acb {
-                    Some(total_acb) => total_acb.div(share_balance),
-                    None => GreaterEqualZeroDecimal::zero(),
-                },
-                commission: GreaterEqualZeroDecimal::zero(),
-                tx_currency_and_rate: CurrencyAndExchangeRate::default(),
-                separate_commission_currency: None,
-            }),
-            memo: "Summary".to_string(),
-            affiliate: pos.affiliate.clone(),
-            read_index: 0, // This needs to be the first Tx in the list.
-        };
-        (vec![summary_tx], Vec::new())
-    } else {
-        (Vec::new(), vec![SHARE_BALANCE_ZERO_WARNING.to_string()])
+    if status.share_balance.is_zero() {
+        return (Vec::new(), vec![SHARE_BALANCE_ZERO_WARNING.to_string()]);
     }
+    let summary_tx = Tx {
+        security: status.security.clone(),
+        // Use same day for TradeDate and SettlementDate, since this is not
+        // a real trade, and has no exchange rate to depend on the trade date.
+        trade_date: pos.as_of,
+        settlement_date: pos.as_of,
+        action_specifics: super::TxActionSpecifics::Balance(
+            super::BalanceTxSpecifics {
+                shares: status.share_balance,
+                total_acb: status.total_acb,
+            },
+        ),
+        memo: "Summary balance".to_string(),
+        affiliate: pos.affiliate.clone(),
+        read_index: 0,
+    };
+    (vec![summary_tx], Vec::new())
 }
 
 /// Summarizes an affiliate's position, while preserving their annual capital
 /// gains.
 ///
-/// Emits a base Buy with the affiliate's real share balance (if non-zero), dated
-/// Jan 1 of the year before the first summarized tx, followed by one SummaryGain
-/// per year that had capital gains/losses, dated Jan 1 of that year.
+/// Emits one SummaryGain per year that had capital gains/losses, dated Jan 1 of
+/// that year, followed by the same Balance as the simple summary (see
+/// `make_simple_summary_txs`). The gains always precede the Balance, since
+/// they come from the affiliate's summarized txs, the latest of which the
+/// Balance is dated at.
 ///
 /// `summarized_deltas` are all of the deltas being summarized (for all affiliates).
 fn make_annual_gains_summary_txs(
@@ -209,11 +209,7 @@ fn make_annual_gains_summary_txs(
     pos: &AffiliatePosition,
 ) -> (Vec<Tx>, Vec<Warning>) {
     let af = &pos.affiliate;
-    let status = &pos.status;
-    let mut summary_period_txs = Vec::<Tx>::new();
-
-    let mut yearly_cap_gains = HashMap::<i32, Decimal>::new();
-    let first_year = summarized_deltas[0].tx.settlement_date.year();
+    let mut yearly_cap_gains = BTreeMap::<i32, Decimal>::new();
     if !af.registered() {
         for delta in summarized_deltas {
             if delta.tx.affiliate != *af {
@@ -227,51 +223,29 @@ fn make_annual_gains_summary_txs(
         }
     }
 
-    let mut sorted_years_with_gains: Vec<i32> =
-        yearly_cap_gains.keys().cloned().collect();
-    sorted_years_with_gains.sort();
+    let mut summary_period_txs: Vec<Tx> = yearly_cap_gains
+        .into_iter()
+        .map(|(year, amount)| {
+            let dt =
+                Date::from_calendar_date(year, time::Month::January, 1).unwrap();
+            Tx {
+                security: pos.status.security.clone(),
+                trade_date: dt,
+                settlement_date: dt,
+                action_specifics: super::TxActionSpecifics::SummaryGain(
+                    super::SummaryGainTxSpecifics { amount },
+                ),
+                memo: format!("{year} gain summary"),
+                affiliate: af.clone(),
+                read_index: 0,
+            }
+        })
+        .collect();
 
-    if let Ok(shares) = PosDecimal::try_from(*status.share_balance) {
-        // Get the earliest year, and use Jan 1 of the previous year for the buy.
-        let dt = Date::from_calendar_date(first_year - 1, time::Month::January, 1)
-            .unwrap();
-        summary_period_txs.push(Tx {
-            security: status.security.clone(),
-            trade_date: dt,
-            settlement_date: dt,
-            action_specifics: super::TxActionSpecifics::Buy(super::BuyTxSpecifics {
-                shares,
-                amount_per_share: match status.total_acb {
-                    Some(total_acb) => total_acb.div(shares),
-                    None => GreaterEqualZeroDecimal::zero(),
-                },
-                commission: GreaterEqualZeroDecimal::zero(),
-                tx_currency_and_rate: CurrencyAndExchangeRate::default(),
-                separate_commission_currency: None,
-            }),
-            memo: "Summary base (buy)".to_string(),
-            affiliate: af.clone(),
-            read_index: 0,
-        });
-    }
+    let (balance_txs, _) = make_simple_summary_txs(pos);
+    summary_period_txs.extend(balance_txs);
 
-    for year in sorted_years_with_gains {
-        let dt = Date::from_calendar_date(year, time::Month::January, 1).unwrap();
-        summary_period_txs.push(Tx {
-            security: status.security.clone(),
-            trade_date: dt,
-            settlement_date: dt,
-            action_specifics: super::TxActionSpecifics::SummaryGain(
-                super::SummaryGainTxSpecifics {
-                    amount: yearly_cap_gains[&year],
-                },
-            ),
-            memo: format!("{year} gain summary"),
-            affiliate: af.clone(),
-            read_index: 0,
-        });
-    }
-
+    // Only warn if there is nothing at all to carry forward.
     let warnings = if summary_period_txs.is_empty() {
         vec![SHARE_BALANCE_ZERO_WARNING.to_string()]
     } else {
@@ -489,8 +463,8 @@ mod tests {
     use crate::{
         portfolio::{
             bookkeeping::txs_to_delta_list, testlib::default_sec, testlib::TTx,
-            Affiliate, SFLInput, SummaryGainTxSpecifics, Tx, TxActionSpecifics,
-            TxDelta,
+            Affiliate, BalanceTxSpecifics, SFLInput, SummaryGainTxSpecifics, Tx,
+            TxActionSpecifics, TxDelta,
         },
         tracing::setup_tracing,
         util::decimal::{GreaterEqualZeroDecimal, LessEqualZeroDecimal},
@@ -537,21 +511,45 @@ mod tests {
         pub af_name: &'static str,
     }
 
+    /// Makes a summary Balance Tx. `amount` is the ACB per share, for
+    /// non-registered affiliates (it is ignored for registered ones).
+    fn make_balance_tx(
+        dt: time::Date,
+        shares: GreaterEqualZeroDecimal,
+        amount_per_share: GreaterEqualZeroDecimal,
+        af_name: &str,
+        memo: &str,
+    ) -> Tx {
+        let affiliate = Affiliate::from_strep(af_name);
+        Tx {
+            security: default_sec(),
+            trade_date: dt,
+            settlement_date: dt,
+            action_specifics: TxActionSpecifics::Balance(BalanceTxSpecifics {
+                shares,
+                total_acb: if affiliate.registered() {
+                    None
+                } else {
+                    Some(shares * amount_per_share)
+                },
+            }),
+            memo: memo.to_string(),
+            affiliate,
+            read_index: 0,
+        }
+    }
+
     impl TSimpleSumTx {
         /// eXpand
         pub fn x(&self) -> Tx {
             let dt = doy_date(self.year, self.doy);
-            TTx {
-                t_date: dt,
-                s_date: dt,
-                act: crate::portfolio::TxAction::Buy,
-                shares: self.shares,
-                price: self.amount,
-                memo: "Summary".to_string(),
-                af_name: self.af_name,
-                ..TTx::default()
-            }
-            .x()
+            make_balance_tx(
+                dt,
+                self.shares,
+                self.amount,
+                self.af_name,
+                "Summary balance",
+            )
         }
     }
 
@@ -567,39 +565,15 @@ mod tests {
         }
     }
 
-    struct TSumBaseBuyTx {
-        pub year: u32,
-        pub shares: GreaterEqualZeroDecimal,
-        pub amount: GreaterEqualZeroDecimal,
-        pub af_name: &'static str,
-    }
-
-    impl TSumBaseBuyTx {
-        pub fn x(&self) -> Tx {
-            let dt = doy_date(self.year, 0);
-            TTx {
-                t_date: dt,
-                s_date: dt,
-                act: crate::portfolio::TxAction::Buy,
-                shares: self.shares,
-                price: self.amount,
-                memo: "Summary base (buy)".to_string(),
-                af_name: self.af_name,
-                ..TTx::default()
-            }
-            .x()
-        }
-    }
-
-    impl Default for TSumBaseBuyTx {
-        fn default() -> Self {
-            Self {
-                year: 0,
-                shares: gez!(0),
-                amount: gez!(0),
-                af_name: "",
-            }
-        }
+    /// A summary Balance, dated at the affiliate's latest summarized tx.
+    /// `amount` is the ACB per share (ignored for registered affiliates).
+    fn sum_balance(
+        date: Date,
+        shares: GreaterEqualZeroDecimal,
+        amount: GreaterEqualZeroDecimal,
+        af_name: &str,
+    ) -> Tx {
+        make_balance_tx(date, shares, amount, af_name, "Summary balance")
     }
 
     struct TSumGainsTx {
@@ -1092,10 +1066,9 @@ mod tests {
         ];
         let summary_acb = gez!(1.25);
         let exp_summary_txs = vec![
-            TSumBaseBuyTx{year: 2017, shares: gez!(12), amount: summary_acb,
-                ..def()}.x(),
             TSumGainsTx{year: 2020, gain: dec!(0.4), ..def()}.x(),
             TSumGainsTx{year: 2021, gain: dec!(-2.1), ..def()}.x(),
+            sum_balance(doy_date(2021, 100), gez!(12), summary_acb, ""),
             TTx{s_yr: 2022, s_doy: -1, act: A::Sell, shares: gez!(2),
                 price: gez!(0.2), ..def()}.x(), // SFL
         ];
@@ -1127,16 +1100,13 @@ mod tests {
         let gez_10_o_8 = gez!(1.25); // 10.0 / 8.0
         let gez_9_7_o_7 = gez!(1.3857142857142857142857142857); // 9.7 / 7.0
 
-        // Note these are sorted alphabetically to tiebreak between affiliates
+        // Each balance is dated at the affiliate's latest tx.
         let exp_summary_txs = vec![
-            TSumBaseBuyTx{year: 2017, shares: gez!(9),
-                amount: gez!(1.4444444444444444444444444444)/*13.0 / 9.0*/,
-                af_name: "B"}.x(),
-            TSumBaseBuyTx{year: 2017, shares: gez!(8), amount: gez_10_o_8,
-                          af_name: ""}.x(),
-            // Registered accounts use 0 rather than NaN in the summary
-            TSumBaseBuyTx{year: 2017, shares: gez!(3), amount: gez!(0),
-                          af_name: "(R)"}.x(),
+            sum_balance(doy_date(2018, 30), gez!(8), gez_10_o_8, ""),
+            // Registered accounts have no ACB
+            sum_balance(doy_date(2019, 31), gez!(3), gez!(0), "(R)"),
+            sum_balance(doy_date(2020, 29), gez!(9),
+                        gez!(1.4444444444444444444444444444)/*13.0 / 9.0*/, "B"),
         ];
 
         let deltas = txs_to_ok_delta_list(&txs);
@@ -1172,19 +1142,16 @@ mod tests {
 
         let def_share_acb = gez_10_o_8;
         let b_share_acb = gez_9_7_o_7;
+        // Sorted by date. Affiliates are tiebroken alphabetically.
         let exp_summary_txs = vec![
-            TSumBaseBuyTx{year: 2017, shares: gez!(5), amount: b_share_acb,
-                          af_name: "B", ..def()}.x(),
-            TSumBaseBuyTx{year: 2017, shares: gez!(6), amount: def_share_acb,
-                          ..def()}.x(),
-            TSumBaseBuyTx{year: 2017, shares: gez!(4), amount: gez!(0),
-                          af_name: "(R)", ..def()
-                        }.x(), // No gains on (R), so only the base
-
             TSumGainsTx{year: 2019, gain: dec!(2.1) - *b_share_acb, af_name: "B"}.x(),
             TSumGainsTx{year: 2019, gain: dec!(2.0) - *def_share_acb, ..def()}.x(),
             TSumGainsTx{year: 2021, gain: dec!(2.3) - *def_share_acb, ..def()}.x(),
+            sum_balance(doy_date(2021, 7), gez!(6), def_share_acb, ""),
             TSumGainsTx{year: 2022, gain: dec!(2.4) - *b_share_acb, af_name: "B"}.x(),
+            sum_balance(doy_date(2022, 7), gez!(5), b_share_acb, "B"),
+            // No gains on (R), so only the balance
+            sum_balance(doy_date(2022, 8), gez!(4), gez!(0), "(R)"),
         ];
         let deltas = txs_to_ok_delta_list(&txs);
         let (summary_txs, warnings) = make_summary_txs(doy_date(2024, -1), &deltas, true);
@@ -1208,13 +1175,11 @@ mod tests {
         let def_share_acb = gez_10_o_8;
         let b_share_acb = gez_9_7_o_7;
         let exp_summary_txs = vec![
-            TSumBaseBuyTx{year: 2017, shares: gez!(7), amount: b_share_acb,
-                          af_name: "B", ..def()}.x(),
-            TSumBaseBuyTx{year: 2017, shares: gez!(7), amount: def_share_acb, ..def()}.x(),
-            TSumBaseBuyTx{year: 2017, shares: gez!(6), amount: gez!(0),
-                          af_name: "(R)", ..def()
-                        }.x(), // No gains on (R), so only the base
+            sum_balance(doy_date(2018, 31), gez!(7), b_share_acb, "B"),
             TSumGainsTx{year: 2019, gain: dec!(2.0) - *def_share_acb, ..def()}.x(),
+            sum_balance(doy_date(2019, 5), gez!(7), def_share_acb, ""),
+            // No gains on (R), so only the balance
+            sum_balance(doy_date(2019, 31), gez!(6), gez!(0), "(R)"),
         ];
         let deltas = txs_to_ok_delta_list(&txs);
         let (summary_txs, warnings) =
@@ -1273,12 +1238,10 @@ mod tests {
         ];
 
         let b_share_acb = gez_9_7_o_7; // 9.7 / 7.0
-        // B sold everything, so it gets no base buy, only its gain.
+        // B sold everything, so it gets no balance, only its gain.
         // (R) sold everything and has no gains, so gets nothing at all.
         let exp_summary_txs = vec![
-            TSumBaseBuyTx{year: 2017, shares: gez!(8),
-                          amount: gez!(1.25) /* 10.0 / 8 */ , ..def()}.x(),
-
+            sum_balance(doy_date(2018, 30), gez!(8), gez!(1.25) /* 10.0 / 8 */, ""),
             TSumGainsTx{year: 2019,
                         gain: crate::util::math::maybe_round_to_effective_cent(
                             (dec!(2.0) - *b_share_acb) * dec!(7.0)),
@@ -1533,12 +1496,13 @@ mod tests {
         assert_eq!(warnings, vec![super::SHARE_BALANCE_ZERO_WARNING.to_string()]);
 
         let exp_summary_txs = vec![
-            // Only Default still holds shares. B was fully sold, so gets no Buy.
-            TSumBaseBuyTx{year: 2017, shares: gez!(4), amount: gez!(1.2), ..def()}.x(),
             TSumGainsTx{year: 2018, gain: dec!(1.6), ..def()}.x(),
             TSumGainsTx{year: 2019, gain: dec!(-2.7), af_name: "B"}.x(),
             TSumGainsTx{year: 2019, gain: dec!(-2.1), ..def()}.x(),
             TSumGainsTx{year: 2020, gain: dec!(1.8), ..def()}.x(),
+            // Only Default still holds shares. B was fully sold, so gets no
+            // balance.
+            sum_balance(date!(2020-07-01), gez!(4), gez!(1.2), ""),
         ];
         validate_txs(&exp_summary_txs, &summary_txs);
 
@@ -1577,9 +1541,14 @@ mod tests {
                 shares: gez!(1), price: aps, comm, af_name,
                 memo: format!("{year} gain summary (sell)"), ..def()}.x()
         };
+        let base_buy = |shares, price, af_name| {
+            TTx{s_date: date!(2017-01-01), t_date: date!(2017-01-01), act: A::Buy,
+                shares, price, af_name, memo: "Summary base (buy)".to_string(),
+                ..def()}.x()
+        };
         let legacy_summary_txs = vec![
-            TSumBaseBuyTx{year: 2017, shares: gez!(1), amount: gez!(0), af_name: "B"}.x(),
-            TSumBaseBuyTx{year: 2017, shares: gez!(7), amount: gez!(1.2), ..def()}.x(),
+            base_buy(gez!(1), gez!(0), "B"),
+            base_buy(gez!(7), gez!(1.2), ""),
             sell(2018, gez!(2.8), gez!(0), ""),
             sell(2019, gez!(0), gez!(2.7), "B"),
             sell(2019, gez!(1.2), gez!(2.1), ""),
@@ -1609,16 +1578,10 @@ mod tests {
             make_summary_txs(sum_date, &txs_to_ok_delta_list(&txs), true);
         let summarized_txs = with_later_txs(&summary_txs, &txs_after(&txs, sum_date));
 
-        // Summarizing again at the same date gives the same summary. The only
-        // difference is that the base Buy moves back a year, since it is always
-        // dated the year before the first summarized tx.
+        // Summarizing again at the same date gives the same summary.
         let (resummary_txs, _) =
             make_summary_txs(sum_date, &txs_to_ok_delta_list(&summarized_txs), true);
-        let mut exp_resummary_txs = summary_txs.clone();
-        let base_date = date!(2016-01-01);
-        exp_resummary_txs[0].trade_date = base_date;
-        exp_resummary_txs[0].settlement_date = base_date;
-        validate_txs(&exp_resummary_txs, &resummary_txs);
+        validate_txs(&summary_txs, &resummary_txs);
 
         // Summarizing later, past more gains, still preserves all annual totals.
         let later_sum_date = date!(2022-12-31);
@@ -1637,6 +1600,51 @@ mod tests {
     /// Regression test: a summarized loss year used to be represented as a
     /// 1-share Sell at a loss on Jan 1, which could be flagged as a superficial
     /// loss when real buys came shortly after it.
+    #[test]
+    #[rustfmt::skip]
+    fn test_simple_summary_does_not_add_superficial_loss() {
+        crate::util::date::set_todays_date_for_test(doy_date(3000, 1));
+        let sum_date = date!(2021-06-05);
+
+        let txs = vec![
+            TTx{s_date: date!(2021-01-01), act: A::Buy, shares: gez!(100), price: gez!(10),
+                ..def()}.x(),
+            TTx{s_date: date!(2021-06-01), act: A::Sell, shares: gez!(10), price: gez!(12),
+                ..def()}.x(), // gain +20
+            // ^^ Summary period ^^
+            TTx{s_date: date!(2021-06-10), act: A::Sell, shares: gez!(10), price: gez!(5),
+                ..def()}.x(), // loss -50
+        ];
+        let deltas = txs_to_ok_delta_list(&txs);
+        assert!(deltas.iter().all(|d| !d.is_superficial_loss()));
+        assert_eq!(deltas[2].capital_gain, Some(dec!(-50)));
+
+        let (summary_txs, warnings) = make_summary_txs(sum_date, &deltas, false);
+        assert_vecr_eq(&warnings, &Vec::new());
+        let exp_summary_txs = vec![
+            TSimpleSumTx{year: 2021, doy: 151, shares: gez!(90), amount: gez!(10),
+                         ..def()}.x(),
+        ];
+        validate_txs(&exp_summary_txs, &summary_txs);
+
+        // The summary is not an acquisition, so the later loss is still not
+        // superficial.
+        let combined_deltas = txs_to_ok_delta_list(
+            &with_later_txs(&summary_txs, &txs_after(&txs, sum_date)));
+        assert!(combined_deltas.iter().all(|d| !d.is_superficial_loss()));
+        assert_eq!(combined_deltas[1].capital_gain, Some(dec!(-50)));
+
+        // The legacy (Buy) representation of the summary made it superficial.
+        let legacy_summary_txs = vec![
+            TTx{s_date: date!(2021-06-01), t_date: date!(2021-06-01), act: A::Buy,
+                shares: gez!(90), price: gez!(10), memo: "Summary".to_string(),
+                ..def()}.x(),
+        ];
+        let legacy_deltas = txs_to_ok_delta_list(
+            &with_later_txs(&legacy_summary_txs, &txs_after(&txs, sum_date)));
+        assert!(legacy_deltas[1].is_superficial_loss());
+    }
+
     #[test]
     #[rustfmt::skip]
     fn test_summary_loss_not_superficial() {
@@ -1664,8 +1672,8 @@ mod tests {
         let (summary_txs, warnings) = make_summary_txs(sum_date, &deltas, true);
         assert_vecr_eq(&warnings, &Vec::new());
         let exp_summary_txs = vec![
-            TSumBaseBuyTx{year: 2021, shares: gez!(5), amount: gez!(10), ..def()}.x(),
             TSumGainsTx{year: 2023, gain: dec!(-10), ..def()}.x(),
+            sum_balance(date!(2023-01-09), gez!(5), gez!(10), ""),
         ];
         validate_txs(&exp_summary_txs, &summary_txs);
 
@@ -1677,7 +1685,9 @@ mod tests {
         // The legacy representation of the same summary gets its loss
         // (incorrectly) marked as superficial, which defers it into the ACB.
         let legacy_summary_txs = vec![
-            TSumBaseBuyTx{year: 2021, shares: gez!(6), amount: gez!(10), ..def()}.x(),
+            TTx{s_date: date!(2021-01-01), t_date: date!(2021-01-01), act: A::Buy,
+                shares: gez!(6), price: gez!(10),
+                memo: "Summary base (buy)".to_string(), ..def()}.x(),
             TTx{s_date: date!(2023-01-01), t_date: date!(2023-01-01), act: A::Sell,
                 shares: gez!(1), price: gez!(10), comm: gez!(10),
                 memo: "2023 gain summary (sell)".to_string(), ..def()}.x(),

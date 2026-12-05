@@ -25,6 +25,10 @@ pub enum TxAction {
     // A capital gain or loss carried forward from a summarized period
     // (see --summarize-annual-gains). Like CGDiv, it affects neither shares nor ACB.
     SummaryGain,
+    // An affiliate's full position (shares and total ACB), established on an
+    // otherwise empty position (e.g. a summary of earlier txs; see
+    // --summarize-before). Not an acquisition for superficial loss purposes.
+    Balance,
 }
 
 impl TxAction {
@@ -39,6 +43,7 @@ impl TxAction {
             TxAction::Sfla => "SfLA",
             TxAction::Split => "Split",
             TxAction::SummaryGain => "SummaryGain",
+            TxAction::Balance => "Balance",
         }
     }
 
@@ -54,6 +59,7 @@ impl TxAction {
             TxAction::Sfla => "Sprfcl. Loss Adj.",
             TxAction::Split => "Split",
             TxAction::SummaryGain => "Summarized Gain",
+            TxAction::Balance => "Balance",
         }
     }
 }
@@ -596,6 +602,15 @@ pub struct SummaryGainTxSpecifics {
     pub amount: Decimal,
 }
 
+/// An affiliate's full position, established on an otherwise empty position
+/// (e.g. a summary of earlier txs). Not an acquisition for SfL purposes.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct BalanceTxSpecifics {
+    pub shares: GreaterEqualZeroDecimal,
+    /// Total ACB in CAD (local currency). None for registered affiliates.
+    pub total_acb: Option<GreaterEqualZeroDecimal>,
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum TxActionSpecifics {
     Buy(BuyTxSpecifics),
@@ -607,6 +622,7 @@ pub enum TxActionSpecifics {
     Sfla(SflaTxSpecifics),
     Split(SplitTxSpecifics),
     SummaryGain(SummaryGainTxSpecifics),
+    Balance(BalanceTxSpecifics),
 }
 
 impl TxActionSpecifics {
@@ -621,6 +637,7 @@ impl TxActionSpecifics {
             TxActionSpecifics::Sfla(_) => TxAction::Sfla,
             TxActionSpecifics::Split(_) => TxAction::Split,
             TxActionSpecifics::SummaryGain(_) => TxAction::SummaryGain,
+            TxActionSpecifics::Balance(_) => TxAction::Balance,
         }
     }
 }
@@ -791,11 +808,13 @@ fn default_affiliate_for_action(act_specs: &TxActionSpecifics) -> Affiliate {
                 Affiliate::default()
             }
         }
-        // Summary gains are per-affiliate. They never apply to the global affiliate.
+        // Summary gains and balances are per-affiliate. They never apply to the
+        // global affiliate.
         TxActionSpecifics::Buy(_)
         | TxActionSpecifics::Sell(_)
         | TxActionSpecifics::Sfla(_)
-        | TxActionSpecifics::SummaryGain(_) => Affiliate::default(),
+        | TxActionSpecifics::SummaryGain(_)
+        | TxActionSpecifics::Balance(_) => Affiliate::default(),
     }
 }
 
@@ -924,6 +943,9 @@ impl TryFrom<CsvTx> for Tx {
             TxAction::SummaryGain => TxActionSpecifics::SummaryGain(
                 summary_gain_specifics_from_csv_tx(&csv_tx)?,
             ),
+            TxAction::Balance => {
+                TxActionSpecifics::Balance(balance_specifics_from_csv_tx(&csv_tx)?)
+            }
         };
 
         let not_found_err =
@@ -932,11 +954,16 @@ impl TryFrom<CsvTx> for Tx {
         let affiliate = csv_tx
             .affiliate
             .unwrap_or_else(|| default_affiliate_for_action(&act_specs));
-        if affiliate.is_global() && act_specs.action() == TxAction::SummaryGain {
-            return Err(format!(
-                "{} cannot apply to the global affiliate",
-                TxAction::SummaryGain.med_pretty_str()
-            ));
+        if affiliate.is_global() {
+            match act_specs.action() {
+                TxAction::SummaryGain | TxAction::Balance => {
+                    return Err(format!(
+                        "{} cannot apply to the global affiliate",
+                        act_specs.action().med_pretty_str()
+                    ));
+                }
+                _ => (),
+            }
         }
 
         let tx = Tx {
@@ -999,6 +1026,58 @@ fn summary_gain_specifics_from_csv_tx(
     }
 
     Ok(SummaryGainTxSpecifics { amount })
+}
+
+fn balance_specifics_from_csv_tx(
+    csv_tx: &CsvTx,
+) -> Result<BalanceTxSpecifics, String> {
+    let name = TxAction::Balance.med_pretty_str();
+    if csv_tx.amount_per_share.is_some() {
+        return Err(format!(
+            "{name} should not specify \"{}\". Use \"{}\" for the total ACB",
+            CsvCol::AMOUNT_PER_SHARE,
+            CsvCol::TOTAL_AMOUNT
+        ));
+    }
+    let shares = csv_tx
+        .shares
+        .ok_or_else(|| format!("{name} \"{}\" not found", CsvCol::SHARES))?;
+    let shares = GreaterEqualZeroDecimal::try_from(shares).map_err(|_| {
+        format!(
+            "{name} {} must not be negative (found {shares})",
+            CsvCol::SHARES
+        )
+    })?;
+    let total_acb = match csv_tx.total_amount {
+        Some(t) => Some(GreaterEqualZeroDecimal::try_from(t).map_err(|_| {
+            format!(
+                "{name} {} must not be negative (found {t})",
+                CsvCol::TOTAL_AMOUNT
+            )
+        })?),
+        None => None,
+    };
+
+    // Verify that this is either CAD or not specified
+    let maybe_curr_and_rate = get_valid_exchange_rate(
+        CsvCol::TX_CURR,
+        &csv_tx.tx_currency,
+        CsvCol::TX_FX,
+        &csv_tx.tx_curr_to_local_exchange_rate,
+    )?;
+    if let Some(curr_and_rate) = maybe_curr_and_rate {
+        if !curr_and_rate.is_default() {
+            return Err(format!("{name} currency must be CAD/default"));
+        }
+    }
+    if csv_tx.commission.is_some_and(|c| !c.is_zero()) {
+        return Err(format!("{name} should not specify a commission"));
+    }
+    if csv_tx.specified_superficial_loss.is_some() {
+        return Err(format!("{name} should not specify a superficial loss"));
+    }
+
+    Ok(BalanceTxSpecifics { shares, total_acb })
 }
 
 fn populate_csvtx_fields_from_action_specifics(
@@ -1070,6 +1149,11 @@ fn populate_csvtx_fields_from_action_specifics(
         TxActionSpecifics::SummaryGain(s) => {
             tx.action = Some(TxAction::SummaryGain);
             tx.total_amount = Some(s.amount);
+        }
+        TxActionSpecifics::Balance(s) => {
+            tx.action = Some(TxAction::Balance);
+            tx.shares = Some(*s.shares);
+            tx.total_amount = s.total_acb.map(|v| *v);
         }
     }
 }
@@ -1810,6 +1894,138 @@ mod tests {
                 ..sg_csvtx(dec!(1))
             }),
             "Summarized Gain cannot apply to the global affiliate"
+        );
+    }
+
+    #[test]
+    fn test_csvtx_to_tx_balance() {
+        let bal_csvtx = |shares: Decimal, total: Option<Decimal>| CsvTx {
+            security: Some("FOO".to_string()),
+            trade_date: Some(parse_standard_date("2022-01-01").unwrap()),
+            settlement_date: Some(parse_standard_date("2022-01-01").unwrap()),
+            action: Some(TxAction::Balance),
+            shares: Some(shares),
+            total_amount: total,
+            read_index: 5,
+            ..CsvTx::default()
+        };
+        let exp_tx = |csvtx: &CsvTx, specs: super::BalanceTxSpecifics, af| Tx {
+            security: "FOO".to_string(),
+            trade_date: csvtx.trade_date.unwrap(),
+            settlement_date: csvtx.settlement_date.unwrap(),
+            action_specifics: super::TxActionSpecifics::Balance(specs),
+            memo: String::new(),
+            affiliate: af,
+            read_index: 5,
+        };
+
+        // Non-registered, with a total ACB. Zero shares are allowed.
+        for (shares, total) in [(dec!(10), dec!(123.45)), (dec!(0), dec!(0))] {
+            let csvtx = bal_csvtx(shares, Some(total));
+            let tx = Tx::try_from(csvtx.clone()).unwrap();
+            assert_big_struct_eq(
+                &tx,
+                &exp_tx(
+                    &csvtx,
+                    super::BalanceTxSpecifics {
+                        shares: gez(shares),
+                        total_acb: Some(gez(total)),
+                    },
+                    // Never the global affiliate
+                    Affiliate::default(),
+                ),
+            );
+            assert_big_struct_eq(Tx::try_from(tx.to_csvtx()).unwrap(), tx);
+        }
+
+        // Registered, without an ACB
+        let csvtx = CsvTx {
+            affiliate: Some(Affiliate::default_registered()),
+            ..bal_csvtx(dec!(7), None)
+        };
+        let tx = Tx::try_from(csvtx.clone()).unwrap();
+        assert_big_struct_eq(
+            &tx,
+            &exp_tx(
+                &csvtx,
+                super::BalanceTxSpecifics {
+                    shares: gez(dec!(7)),
+                    total_acb: None,
+                },
+                Affiliate::default_registered(),
+            ),
+        );
+        assert_big_struct_eq(Tx::try_from(tx.to_csvtx()).unwrap(), tx);
+
+        // Explicit CAD and zero commission are allowed
+        Tx::try_from(CsvTx {
+            tx_currency: Some(Currency::cad()),
+            tx_curr_to_local_exchange_rate: Some(dec!(1)),
+            commission: Some(dec!(0)),
+            ..bal_csvtx(dec!(1), Some(dec!(1)))
+        })
+        .unwrap();
+
+        // Invalid
+        let err = |csvtx: CsvTx| Tx::try_from(csvtx).unwrap_err();
+        assert_eq!(
+            err(CsvTx {
+                shares: None,
+                ..bal_csvtx(dec!(1), Some(dec!(1)))
+            }),
+            "Balance \"shares\" not found"
+        );
+        assert_eq!(
+            err(bal_csvtx(dec!(-1), Some(dec!(1)))),
+            "Balance shares must not be negative (found -1)"
+        );
+        assert_eq!(
+            err(bal_csvtx(dec!(1), Some(dec!(-1)))),
+            "Balance total amount must not be negative (found -1)"
+        );
+        assert_eq!(
+            err(CsvTx {
+                amount_per_share: Some(dec!(1)),
+                ..bal_csvtx(dec!(1), None)
+            }),
+            "Balance should not specify \"amount/share\". Use \"total amount\" \
+            for the total ACB"
+        );
+        assert_eq!(
+            err(CsvTx {
+                tx_currency: Some(Currency::usd()),
+                tx_curr_to_local_exchange_rate: Some(dec!(1.3)),
+                ..bal_csvtx(dec!(1), Some(dec!(1)))
+            }),
+            "Balance currency must be CAD/default"
+        );
+        assert_eq!(
+            err(CsvTx {
+                commission: Some(dec!(1)),
+                ..bal_csvtx(dec!(1), Some(dec!(1)))
+            }),
+            "Balance should not specify a commission"
+        );
+        assert_eq!(
+            err(CsvTx {
+                specified_superficial_loss: Some(SFLInput {
+                    superficial_loss:
+                        crate::util::decimal::LessEqualZeroDecimal::try_from(dec!(
+                            -1
+                        ))
+                        .unwrap(),
+                    force: false,
+                }),
+                ..bal_csvtx(dec!(1), Some(dec!(1)))
+            }),
+            "Balance should not specify a superficial loss"
+        );
+        assert_eq!(
+            err(CsvTx {
+                affiliate: Some(Affiliate::global()),
+                ..bal_csvtx(dec!(1), Some(dec!(1)))
+            }),
+            "Balance cannot apply to the global affiliate"
         );
     }
 

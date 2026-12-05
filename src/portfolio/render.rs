@@ -442,6 +442,17 @@ pub fn render_tx_table_model(
                 // Splits to not affect ACB, so we don't want to show anything
                 acb_delta = None;
             }
+            super::TxActionSpecifics::Balance(bal_specs) => {
+                // Not a trade. Show the position established, with its total ACB
+                // as the amount, rather than as an ACB change.
+                shares = Some(*bal_specs.shares);
+                amount_str = bal_specs
+                    .total_acb
+                    .map(|acb| ph.dollar_str(*acb))
+                    .unwrap_or_default();
+                new_share_balance = changing_new_share_balance_str();
+                acb_delta = None;
+            }
         }
 
         let acb_per_share: Option<String> =
@@ -738,5 +749,51 @@ mod tests {
         assert_eq!(row1[col("Cap. Gain")], "$3.00 (S)");
 
         assert!(table.notes.iter().any(|n| n.contains("(S) = Capital gain/loss carried forward")));
+    }
+
+    #[test]
+    #[rustfmt::skip]
+    fn test_render_balance() {
+        use crate::gezdec as gez;
+        use crate::portfolio::{
+            bookkeeping::txs_to_delta_list, calc_security_cumulative_capital_gains,
+            testlib::TTx, BalanceTxSpecifics, TxAction as A, TxActionSpecifics,
+        };
+
+        let balance = |t_day, shares, total_acb, af_name| {
+            let mut tx = TTx{t_day, act: A::Balance, shares: gez!(1), af_name,
+                             memo: "Summary".to_string(), ..Default::default()}.x();
+            tx.action_specifics =
+                TxActionSpecifics::Balance(BalanceTxSpecifics { shares, total_acb });
+            tx
+        };
+        let txs = vec![
+            balance(0, gez!(3), Some(gez!(10)), ""),
+            balance(0, gez!(2), None, "(R)"),
+            TTx{t_day: 2, act: A::Buy, shares: gez!(2), price: gez!(5),
+                ..Default::default()}.x(),
+        ];
+        let deltas = txs_to_delta_list(&txs).unwrap_full_deltas();
+        let gains = calc_security_cumulative_capital_gains(&deltas);
+        let table = super::render_tx_table_model(&deltas, &gains, false);
+
+        let col = |name: &str| table.header.iter().position(|h| h == name)
+            .unwrap_or_else(|| panic!("no column {name} in {:?}", table.header));
+        let row0 = &table.rows[0];
+        assert_eq!(row0[col("TX")], "Balance");
+        assert_eq!(row0[col("Amount")], "$10.00");
+        assert_eq!(row0[col("Shares")], "3");
+        assert_eq!(row0[col("Amt/Share")], "");
+        assert_eq!(row0[col("Cap. Gain")], super::empty_cell());
+        assert_eq!(row0[col("Share Balance")], "3");
+        assert_eq!(row0[col("ACB +/-")], super::empty_cell());
+        assert_eq!(row0[col("New ACB")], "$10.00");
+        assert_eq!(row0[col("New ACB/Share")], "$3.33");
+
+        let row1 = &table.rows[1];
+        assert_eq!(row1[col("TX")], "Balance");
+        assert_eq!(row1[col("Amount")], "");
+        assert_eq!(row1[col("Shares")], "2");
+        assert_eq!(row1[col("Share Balance")], "2 / 5");
     }
 }

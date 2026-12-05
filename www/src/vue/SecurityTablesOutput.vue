@@ -135,6 +135,8 @@ export default defineComponent({
       function cellTagClassFn(row: string[], colIndex: number): string | null {
          if (colIndex !== ACTION_COL) return null;
          const action = (row[ACTION_COL] || '').toLowerCase();
+         // Summary-mode actions (Balance and SummaryGain)
+         if (/^(balance|summarized gain)$/i.test(action)) return 'tag-summary';
          if (/buy/i.test(action)) return 'tag-buy';
          if (/sell/i.test(action)) return 'tag-sell';
          if (/sprf|sfla/i.test(action)) return 'tag-sfla';
@@ -227,6 +229,11 @@ export default defineComponent({
 :deep(.tag-dist) {
   background: #ede9fe;
   color: #5b21b6;
+}
+
+:deep(.tag-summary) {
+  background: #cffafe;
+  color: #155e75;
 }
 
 :deep(.tag-other) {

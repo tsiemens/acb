@@ -87,6 +87,10 @@ pub struct Args {
     /// Generate a summary CSV for transactions before the provided date
     /// (YYYY-MM-DD format). (--help for more)
     ///
+    /// Each affiliate's holdings are summarized as a single Balance row, which
+    /// records its share balance and total ACB, dated at its latest summarized
+    /// transaction.
+    ///
     /// You should include all transactions made up to the
     /// present for an accurate summary.
     #[arg(long)]
@@ -94,10 +98,9 @@ pub struct Args {
 
     /// Summary will include transactions which represent annual capital gains/losses.
     ///
-    /// Each affiliate's holdings are summarized as a single Buy of its actual
-    /// share balance, plus one SummaryGain row per year with capital gains/losses
-    /// (dated Jan 1 of that year). SummaryGain rows record a gain (or loss, if
-    /// negative) without affecting shares or ACB.
+    /// Adds one SummaryGain row per year with capital gains/losses (dated Jan 1
+    /// of that year), before each affiliate's Balance row. SummaryGain rows
+    /// record a gain (or loss, if negative) without affecting shares or ACB.
     ///
     /// Only valid with --summarize-before.
     #[arg(long, default_value_t = false)]

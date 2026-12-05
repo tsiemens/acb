@@ -396,6 +396,48 @@ fn delta_for_tx(
             }
             capital_gains = Some(sg_specs.amount);
         }
+        crate::portfolio::TxActionSpecifics::Balance(bal_specs) => {
+            // Establishes the full position on an empty position. This is not
+            // an acquisition, and has no capital gain.
+            let action_str = TxAction::Balance.med_pretty_str();
+            if !pre_tx_status.share_balance.is_zero()
+                || pre_tx_status.total_acb.is_some_and(|acb| !acb.is_zero())
+            {
+                return Err(format!(
+                    "Invalid {} tx on {}: {} must have no existing position \
+                    (found {} shares{})",
+                    action_str,
+                    tx.trade_date,
+                    tx.affiliate.name(),
+                    pre_tx_status.share_balance,
+                    match pre_tx_status.total_acb {
+                        Some(acb) => format!(", ACB of {acb}"),
+                        None => String::new(),
+                    }
+                ));
+            }
+            if tx.affiliate.registered() {
+                if bal_specs.total_acb.is_some() {
+                    return Err(format!(
+                        "Invalid {} tx on {}: Registered affiliates do not have \
+                        an ACB",
+                        action_str, tx.trade_date
+                    ));
+                }
+            } else if bal_specs.total_acb.is_none() {
+                return Err(format!(
+                    "Invalid {} tx on {}: Total ACB (\"{}\") must be specified for \
+                    non-registered affiliates",
+                    action_str,
+                    tx.trade_date,
+                    crate::portfolio::csv_common::CsvCol::TOTAL_AMOUNT
+                ));
+            }
+            new_share_balance = bal_specs.shares;
+            new_all_affiliates_share_balance =
+                pre_tx_status.all_affiliate_share_balance + bal_specs.shares;
+            new_acb_total = bal_specs.total_acb;
+        }
         crate::portfolio::TxActionSpecifics::Sfla(sfla_specs) => {
             if let Some(old_acb) = pre_tx_status.total_acb {
                 assert!(!tx.affiliate.registered());
@@ -1325,6 +1367,103 @@ mod tests {
             TDt{post_st: TPSS{shares: gez!(1), total_acb: sgez!(1), ..def()},
                 ..def()},
         ]);
+    }
+
+    fn balance_tx(
+        t_day: i32,
+        shares: GreaterEqualZeroDecimal,
+        total_acb: Option<GreaterEqualZeroDecimal>,
+        af_name: &'static str,
+    ) -> Tx {
+        let mut tx = TTx {
+            t_day,
+            act: A::Balance,
+            shares: gez!(1),
+            af_name,
+            ..def()
+        }
+        .x();
+        tx.action_specifics = crate::portfolio::TxActionSpecifics::Balance(
+            crate::portfolio::BalanceTxSpecifics { shares, total_acb },
+        );
+        tx
+    }
+
+    #[test]
+    #[rustfmt::skip]
+    fn test_balance() {
+        // Non-registered. Total ACB is taken as-is.
+        let sptf = TPSS{shares: gez!(0), all_shares: gez!(4), total_acb: sgez!(0),
+            ..def()}.x();
+        let delta = delta_for_tx_ok(balance_tx(0, gez!(3), sgez!(100), ""), &sptf);
+        validate_delta(delta, TDt{
+            post_st: TPSS{shares: gez!(3), all_shares: gez!(7), total_acb: sgez!(100),
+                          ..def()},
+            ..def()});
+
+        // Registered
+        let sptf = TPSS{shares: gez!(0), total_acb: None, ..def()}.x();
+        let delta = delta_for_tx_ok(balance_tx(0, gez!(3), None, "(R)"), &sptf);
+        validate_delta(delta, TDt{
+            post_st: TPSS{shares: gez!(3), total_acb: None, ..def()}, ..def()});
+
+        // Zero shares (with an ACB, which can remain after an SfLA)
+        let sptf = TPSS{shares: gez!(0), total_acb: sgez!(0), ..def()}.x();
+        let delta = delta_for_tx_ok(balance_tx(0, gez!(0), sgez!(5), ""), &sptf);
+        validate_delta(delta, TDt{
+            post_st: TPSS{shares: gez!(0), total_acb: sgez!(5), ..def()}, ..def()});
+
+        // Prior position must be empty
+        let sptf = TPSS{shares: gez!(1), total_acb: sgez!(10), ..def()}.x();
+        let err = delta_for_tx_get_err(balance_tx(0, gez!(3), sgez!(100), ""), &sptf);
+        assert!(err.contains("must have no existing position"), "{err}");
+        let sptf = TPSS{shares: gez!(0), total_acb: sgez!(10), ..def()}.x();
+        let err = delta_for_tx_get_err(balance_tx(0, gez!(3), sgez!(100), ""), &sptf);
+        assert!(err.contains("must have no existing position"), "{err}");
+        let sptf = TPSS{shares: gez!(2), total_acb: None, ..def()}.x();
+        let err = delta_for_tx_get_err(balance_tx(0, gez!(3), None, "(R)"), &sptf);
+        assert!(err.contains("must have no existing position"), "{err}");
+
+        // Registered affiliates must not have an ACB
+        let sptf = TPSS{shares: gez!(0), total_acb: None, ..def()}.x();
+        let err = delta_for_tx_get_err(balance_tx(0, gez!(3), sgez!(1), "(R)"), &sptf);
+        assert!(err.contains("Registered affiliates do not have an ACB"), "{err}");
+
+        // Non-registered affiliates must have an ACB
+        let sptf = TPSS{shares: gez!(0), total_acb: sgez!(0), ..def()}.x();
+        let err = delta_for_tx_get_err(balance_tx(0, gez!(3), None, ""), &sptf);
+        assert!(err.contains("must be specified"), "{err}");
+
+        // Is not an acquisition. A loss right after it is not superficial.
+        let txs = vec![
+            balance_tx(0, gez!(90), sgez!(900), ""),
+            TTx{t_day: 5, act: A::Sell, shares: gez!(10), price: gez!(5), ..def()}.x(),
+        ];
+        let deltas = txs_to_delta_list_no_err(txs);
+        validate_deltas(deltas, vec![
+            TDt{post_st: TPSS{shares: gez!(90), total_acb: sgez!(900), ..def()},
+                ..def()},
+            TDt{post_st: TPSS{shares: gez!(80), total_acb: sgez!(800), ..def()},
+                gain: sdec!(-50), ..def()},
+        ]);
+
+        // But it does count towards shares held at the end of the period after
+        // a sale (here, in another affiliate), like a Buy would.
+        let txs = vec![
+            TTx{t_day: 0, act: A::Buy, shares: gez!(10), price: gez!(10), ..def()}.x(),
+            TTx{t_day: 2, act: A::Buy, shares: gez!(10), price: gez!(10), ..def()}.x(),
+            TTx{t_day: 5, act: A::Sell, shares: gez!(20), price: gez!(5), ..def()}.x(),
+            balance_tx(6, gez!(10), sgez!(10), "B"),
+        ];
+        let deltas = txs_to_delta_list_no_err(txs);
+        assert!(deltas[2].is_superficial_loss());
+        let txs = vec![
+            TTx{t_day: 0, act: A::Buy, shares: gez!(10), price: gez!(10), ..def()}.x(),
+            TTx{t_day: 2, act: A::Buy, shares: gez!(10), price: gez!(10), ..def()}.x(),
+            TTx{t_day: 5, act: A::Sell, shares: gez!(20), price: gez!(5), ..def()}.x(),
+        ];
+        let deltas = txs_to_delta_list_no_err(txs);
+        assert!(!deltas[2].is_superficial_loss());
     }
 
     #[test]

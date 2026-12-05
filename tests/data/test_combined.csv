@@ -1,8 +1,10 @@
 security,trade date,settlement date,action,shares,amount/share,total amount,currency,exchange rate,commission,superficial loss,split ratio,memo
-BAZ,2014-01-01,2014-01-01,Buy,10,2.5,,,,0,,,Summary base (buy)
 BAZ,2015-01-01,2015-01-01,SummaryGain,,,12.5,,,,,,2015 gain summary
 BAZ,2016-01-01,2016-01-01,SummaryGain,,,-3.25,,,,,,2016 gain summary
+BAZ,2016-09-15,2016-09-15,Balance,10,,25,,,,,,Summary balance
 BAZ,2017-03-01,2017-03-01,Sell,4,3,,,,,,,
+QUX,2015-06-01,2015-06-01,Balance,30,,100,,,,,,Summary balance
+QUX,2015-06-10,2015-06-10,Sell,10,3,,,,,,,Loss after balance (not superficial)
 FOO,2016-01-05,2016-01-07,Buy,20,1.5,,USD,,1,,,First buy!
 BAR,2017-01-04,2017-01-06,Buy,5,50,,,,2,,,
 FOO,2017-01-05,2017-01-07,Sell,5,1.4,,USD,1.2,,,,:(
