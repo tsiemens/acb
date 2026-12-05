@@ -56,6 +56,19 @@ pub struct Args {
     #[arg(long)]
     pub affiliate: Option<String>,
 
+    /// Only render securities matching this regular expression.
+    /// (--help for more)
+    ///
+    /// The pattern is case-sensitive and only needs to partially match the
+    /// security (use ^ and $ to anchor it), the same as tx-export-convert.
+    /// To match several securities, use alternation (e.g. 'ZEQT|VFV').
+    ///
+    /// This only filters output. ACB is still calculated using all
+    /// transactions. Aggregate gains and total costs tables only include
+    /// the matching securities.
+    #[arg(long, alias = "symbol")]
+    pub security: Option<regex::Regex>,
+
     /// Download exchange rates, even if they are cached
     #[arg(short, long, default_value_t = false)]
     pub force_download: bool,
@@ -139,6 +152,7 @@ pub fn command_main() -> Result<(), ExitCode> {
 
     let mut options = crate::app::Options {
         affiliate_render_filter: args.affiliate.map(|f| AffiliateFilter::new(&f)),
+        security_render_filter: args.security,
         render_full_dollar_values: args.print_full_values,
         summary_mode_latest_date: None, // set below
         split_annual_summary_gains: args.summarize_annual_gains,

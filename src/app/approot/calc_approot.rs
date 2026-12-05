@@ -1,6 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 
+use regex::Regex;
+
 use crate::app::config::AcbConfig;
 use crate::portfolio::Affiliate;
 use crate::{
@@ -186,10 +188,11 @@ pub async fn run_acb_app_to_render_model(
     render_full_dollar_values: bool,
     render_total_costs: bool,
     app_render_mode: AppRenderMode,
+    security_render_filter: Option<&Regex>,
     rate_loader: &mut RateLoader,
     err_printer: WriteHandle,
 ) -> Result<AppRenderResult, Error> {
-    let deltas_results_by_sec = approot_common::run_acb_app_to_delta_models(
+    let mut deltas_results_by_sec = approot_common::run_acb_app_to_delta_models(
         csv_file_readers,
         csv_parse_options,
         config,
@@ -197,6 +200,12 @@ pub async fn run_acb_app_to_render_model(
         err_printer,
     )
     .await?;
+
+    // Filtering is applied only after all calculations are complete, so that
+    // it only affects what gets rendered (including aggregate gains and costs).
+    if let Some(sec_filter) = security_render_filter {
+        deltas_results_by_sec.retain(|sec, _| sec_filter.is_match(sec));
+    }
 
     match app_render_mode {
         AppRenderMode::Default => {
@@ -418,6 +427,7 @@ pub async fn run_acb_app_to_writer(
     render_full_dollar_values: bool,
     render_total_costs: bool,
     app_render_mode: AppRenderMode,
+    security_render_filter: Option<&Regex>,
     rate_loader: &mut RateLoader,
     mut err_printer: WriteHandle,
 ) -> Result<AppRenderResult, ()> {
@@ -429,6 +439,7 @@ pub async fn run_acb_app_to_writer(
         render_full_dollar_values,
         render_total_costs,
         app_render_mode,
+        security_render_filter,
         rate_loader,
         err_printer.clone(),
     )
@@ -456,6 +467,7 @@ mod tests {
     use std::collections::HashMap;
 
     use async_std::task::block_on;
+    use regex::Regex;
 
     use crate::portfolio::io::tx_csv::testlib::TestTxCsvRow as Row;
     use crate::portfolio::AffiliateFilter;
@@ -544,6 +556,7 @@ mod tests {
             false,
             render_costs,
             AppRenderMode::Default,
+            None,
             &mut make_empty_test_rate_loader(),
             WriteHandle::empty_write_handle(),
         ))
@@ -601,6 +614,7 @@ mod tests {
             false,
             false,
             AppRenderMode::Default,
+            None,
             &mut make_empty_test_rate_loader(),
             WriteHandle::empty_write_handle(),
         ))
@@ -743,6 +757,7 @@ mod tests {
             false,
             render_costs,
             AppRenderMode::Default,
+            None,
             &mut make_empty_test_rate_loader(),
             WriteHandle::empty_write_handle(),
         ))
@@ -784,6 +799,7 @@ mod tests {
             false,
             render_costs,
             AppRenderMode::Default,
+            None,
             &mut make_empty_test_rate_loader(),
             WriteHandle::empty_write_handle(),
         ))
@@ -793,6 +809,59 @@ mod tests {
         assert_eq!(render_table.rows.len(), 3);
         assert_eq!(Vec::<String>::new(), render_table.errors);
         assert_eq!("$0.01", get_total_cap_gain(render_table));
+    }
+
+    #[test]
+    fn test_security_render_filter() {
+        #[rustfmt::skip]
+        let make_readers = || CsvFileBuilder::with_all_modern_headers()
+            .split_csv_rows(&vec![4], &vec![
+                Row{sec: "FOO", td: "2016-01-03", sd: "2016-01-05",
+                    a: "Buy", sh: "10", aps: "1", cur: "CAD", ..Row::default()},
+                Row{sec: "FOO", td: "2016-01-04", sd: "2016-01-06",
+                    a: "Sell", sh: "10", aps: "2", cur: "CAD", ..Row::default()},
+                Row{sec: "BAR", td: "2016-01-03", sd: "2016-01-05",
+                    a: "Buy", sh: "10", aps: "1", cur: "CAD", ..Row::default()},
+                Row{sec: "BAR", td: "2016-01-04", sd: "2016-01-06",
+                    a: "Sell", sh: "10", aps: "5", cur: "CAD", ..Row::default()},
+            ]);
+
+        let run = |filter: Option<&Regex>| {
+            block_on(run_acb_app_to_render_model(
+                make_readers(),
+                &TxCsvParseOptions::default(),
+                None,
+                None,
+                false,
+                false,
+                AppRenderMode::Default,
+                filter,
+                &mut make_empty_test_rate_loader(),
+                WriteHandle::empty_write_handle(),
+            ))
+            .unwrap()
+        };
+
+        let unfiltered = run(None);
+        assert_eq!(get_default_security_tables(&unfiltered).len(), 2);
+
+        // Partial (unanchored) match
+        let re = Regex::new("OO").unwrap();
+        let render_res = run(Some(&re));
+        let render_table = get_and_check_foo_table(&render_res);
+        assert_eq!("$10.00", get_total_cap_gain(render_table));
+        let agg = match &render_res.output {
+            CalcRenderOutput::Default(v) => &v.aggregate_gains_table,
+            _ => panic!(),
+        };
+        // Aggregate gains only include FOO's gains
+        let agg_str = format!("{:?}", agg.rows);
+        assert!(agg_str.contains("$10.00"), "{agg_str}");
+        assert!(!agg_str.contains("$50.00"), "{agg_str}");
+
+        // No match
+        let re = Regex::new("^OO$").unwrap();
+        assert_eq!(get_default_security_tables(&run(Some(&re))).len(), 0);
     }
 
     #[test]
@@ -835,6 +904,7 @@ mod tests {
             false,
             false,
             AppRenderMode::Default,
+            None,
             &mut make_empty_test_rate_loader(),
             WriteHandle::empty_write_handle(),
         ))
@@ -853,6 +923,7 @@ mod tests {
             false,
             false,
             AppRenderMode::Default,
+            None,
             &mut make_empty_test_rate_loader(),
             WriteHandle::empty_write_handle(),
         ))
@@ -873,6 +944,7 @@ mod tests {
             false,
             false,
             AppRenderMode::Default,
+            None,
             &mut make_empty_test_rate_loader(),
             WriteHandle::empty_write_handle(),
         ))
@@ -920,6 +992,7 @@ mod tests {
             false,
             false,
             AppRenderMode::Default,
+            None,
             &mut make_empty_test_rate_loader(),
             WriteHandle::empty_write_handle(),
         ))
@@ -953,6 +1026,7 @@ mod tests {
             false,
             false,
             AppRenderMode::Default,
+            None,
             &mut make_empty_test_rate_loader(),
             WriteHandle::empty_write_handle(),
         ))
@@ -985,6 +1059,7 @@ mod tests {
             false,
             false,
             AppRenderMode::Default,
+            None,
             &mut make_empty_test_rate_loader(),
             WriteHandle::empty_write_handle(),
         ))
@@ -1027,6 +1102,7 @@ mod tests {
             false,
             false,
             AppRenderMode::Default,
+            None,
             &mut make_empty_test_rate_loader(),
             WriteHandle::empty_write_handle(),
         ))
