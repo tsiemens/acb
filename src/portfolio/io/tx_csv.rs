@@ -24,6 +24,7 @@ fn parse_csv_action(value: &str) -> Result<TxAction, Error> {
         "sfla" => Ok(TxAction::Sfla),
         "split" => Ok(TxAction::Split),
         "summarygain" => Ok(TxAction::SummaryGain),
+        "balance" => Ok(TxAction::Balance),
         _ => Err(format!("Invalid action '{value}'")),
     }
 }
@@ -945,6 +946,46 @@ mod tests {
                 commission,currency,affiliate,memo\n\
             FOO,2016-01-01,2016-01-01,SummaryGain,,,12.50,,,Default,2016 gain summary\n\
             FOO,2017-01-01,2017-01-01,SummaryGain,,,-3.25,,,B,2017 gain summary\n\
+            "
+            .split("\n").map(|s| s.to_string()).collect::<Vec<String>>(),
+        );
+    }
+
+    #[test]
+    fn test_balance_csv_round_trip() {
+        let mut d_reader = CsvFileBuilder::with_custom_header_line(
+            "security,trade date,settlement date,action,shares,amount/share,\
+            total amount,currency,affiliate,memo\n",
+        )
+        .single_csv_reader_raw(&vec![
+            "FOO,2016-01-01,2016-01-01,Balance,10,,123.456,,,Summary",
+            "FOO,2016-01-01,2016-01-01,balance,5,,,CAD,(R),Summary",
+            "FOO,2016-01-01,2016-01-01,BALANCE,0,,0,,B,",
+        ]);
+        let parsed_txs = parse_tx_csv(
+            &mut d_reader,
+            0,
+            &TxCsvParseOptions::default(),
+            &mut WriteHandle::empty_write_handle(),
+        )
+        .unwrap();
+        assert_eq!(parsed_txs[0].action, Some(super::TxAction::Balance));
+        assert_eq!(parsed_txs[0].total_amount, Some(dec!(123.456)));
+
+        let txs: Vec<CsvTx> = parsed_txs
+            .into_iter()
+            .map(|t| crate::portfolio::Tx::try_from(t).unwrap().to_csvtx())
+            .collect();
+        let mut str_writer = StringBuffer::new();
+        super::write_txs_to_csv(&txs, &mut str_writer).unwrap();
+
+        assert_vec_eq(
+            str_writer.as_str().split("\n").map(|s| s.to_string()).collect::<Vec<String>>(),
+            "security,trade date,settlement date,action,shares,amount/share,total amount,\
+                commission,currency,affiliate,memo\n\
+            FOO,2016-01-01,2016-01-01,Balance,10,,123.456,,,Default,Summary\n\
+            FOO,2016-01-01,2016-01-01,Balance,5,,,,,Default (R),Summary\n\
+            FOO,2016-01-01,2016-01-01,Balance,0,,0.00,,,B,\n\
             "
             .split("\n").map(|s| s.to_string()).collect::<Vec<String>>(),
         );

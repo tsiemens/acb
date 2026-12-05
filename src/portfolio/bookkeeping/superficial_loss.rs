@@ -241,6 +241,35 @@ fn get_superficial_loss_info(
                 total_aquired_spladj_shares_in_period += after_tx_buy_spladj_shares;
                 buying_affiliates.insert(after_tx_affil.clone());
             }
+            TxActionSpecifics::Balance(bal) => {
+                // A Balance establishes a position (on an empty one), so it
+                // contributes to the shares held at the end of the period, but it
+                // is not an acquisition.
+                let bal_spladj_shares = bal.shares * split_adjustment.into();
+
+                let old_shares_eop = active_affiliate_spladj_shares_at_eop
+                    .get(after_tx_affil)
+                    .map(|d| *d)
+                    .unwrap_or_else(|| {
+                        default_post_sale_share_balance(after_tx_affil)
+                    });
+                let new_af_balance = old_shares_eop + bal_spladj_shares;
+                let new_all_total =
+                    *all_aff_spladj_shares_at_end_of_period + *bal_spladj_shares;
+                period_tx_sequence.push(format!(
+                    "  {} Balance {}{} -> total ({}): {}, total (all): {}",
+                    after_tx.trade_date,
+                    *bal.shares,
+                    split_adj_note,
+                    after_tx_affil.name(),
+                    *new_af_balance,
+                    new_all_total
+                ));
+
+                all_aff_spladj_shares_at_end_of_period += bal_spladj_shares;
+                active_affiliate_spladj_shares_at_eop
+                    .insert(after_tx_affil.clone(), new_af_balance);
+            }
             TxActionSpecifics::Sell(sell) => {
                 let after_tx_sell_shares =
                     GreaterEqualZeroDecimal::from(sell.shares);
@@ -360,8 +389,9 @@ fn get_superficial_loss_info(
                     split_adjustment * split.ratio.pre_to_post_factor();
                 af_split_adjustments.insert(before_tx_affil, new_split_adjustment);
             }
-            // ignored
+            // ignored. A Balance is not an acquisition.
             TxActionSpecifics::Sell(_)
+            | TxActionSpecifics::Balance(_)
             | TxActionSpecifics::Roc(_)
             | TxActionSpecifics::RiCGDist(_)
             | TxActionSpecifics::RiDiv(_)
