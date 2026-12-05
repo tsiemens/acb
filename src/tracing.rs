@@ -14,9 +14,10 @@ use tracing_subscriber::{fmt, EnvFilter, FmtSubscriber};
 // https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html
 pub fn setup_tracing() {
     // Define the time format. 5 digits of precision is apparently good enough.
-    let time_format =
-        format_description::parse("[hour]:[minute]:[second].[subsecond digits:5]")
-            .expect("Time format description is invalid");
+    let time_format = format_description::parse_borrowed::<2>(
+        "[hour]:[minute]:[second].[subsecond digits:5]",
+    )
+    .expect("Time format description is invalid");
 
     let time_offset = crate::util::date::local_utc_offset().unwrap();
     let timer = fmt::time::OffsetTime::new(time_offset, time_format);
