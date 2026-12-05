@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use regex::Regex;
 use time::Date;
 
 use crate::{
@@ -21,6 +22,9 @@ pub type Error = String;
 
 pub struct Options {
     pub affiliate_render_filter: Option<AffiliateFilter>,
+    /// Only render securities matching this (unanchored) regex.
+    /// Does not affect calculations.
+    pub security_render_filter: Option<Regex>,
     pub render_full_dollar_values: bool,
     pub summary_mode_latest_date: Option<Date>,
     pub split_annual_summary_gains: bool,
@@ -40,6 +44,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             affiliate_render_filter: None,
+            security_render_filter: None,
             render_full_dollar_values: false,
             summary_mode_latest_date: None,
             split_annual_summary_gains: false,

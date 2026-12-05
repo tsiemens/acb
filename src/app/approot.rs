@@ -85,6 +85,7 @@ pub async fn run_acb_app_to_console(
             options.render_full_dollar_values,
             options.render_total_costs,
             app_render_mode,
+            options.security_render_filter.as_ref(),
             rate_loader,
             err_printer,
         )

@@ -143,11 +143,16 @@ async fn run_acb_app_summary_to_model(
         });
     }
 
-    let summary_data: CollectedSummaryData = make_aggregate_summary_txs(
+    let mut summary_data: CollectedSummaryData = make_aggregate_summary_txs(
         latest_date,
         &deltas_by_sec,
         options.split_annual_summary_gains,
     );
+
+    // Only filter output. Summary calculations still use every security.
+    if let Some(sec_filter) = &options.security_render_filter {
+        summary_data.txs.retain(|tx| sec_filter.is_match(&tx.security));
+    }
 
     let formatted_warnings = format_summary_warnings(&summary_data.warnings);
 

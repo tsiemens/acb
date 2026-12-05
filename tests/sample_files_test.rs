@@ -50,6 +50,7 @@ fn validate_sample_csv_file(
         false,
         render_costs,
         AppRenderMode::Default,
+        None,
         &mut rate_loader,
         err_stream.clone(),
     ));
@@ -137,6 +138,7 @@ fn test_sample_csv_parse_errors() {
         false,
         false,
         AppRenderMode::Default,
+        None,
         &mut rate_loader,
         err_stream,
     ));
@@ -180,6 +182,7 @@ fn test_sample_csv_share_quantity_issues() {
         false,
         false,
         AppRenderMode::Default,
+        None,
         &mut rate_loader,
         err_stream,
     ));
