@@ -383,6 +383,19 @@ fn delta_for_tx(
             let (amount, _) = get_dist_amount(TxAction::CGDiv, &dist_specs)?;
             capital_gains = Some(*amount);
         }
+        crate::portfolio::TxActionSpecifics::SummaryGain(sg_specs) => {
+            // Just applies a capital gain (or loss) carried forward from a
+            // summarized period. Shares and ACB are unaffected.
+            if tx.affiliate.registered() {
+                return Err(format!(
+                    "Invalid {} tx on {}: Registered affiliates do not have \
+                    capital gains",
+                    TxAction::SummaryGain.med_pretty_str(),
+                    tx.trade_date
+                ));
+            }
+            capital_gains = Some(sg_specs.amount);
+        }
         crate::portfolio::TxActionSpecifics::Sfla(sfla_specs) => {
             if let Some(old_acb) = pre_tx_status.total_acb {
                 assert!(!tx.affiliate.registered());
@@ -1255,6 +1268,61 @@ mod tests {
         let deltas = txs_to_delta_list_no_err(txs);
         validate_deltas(deltas, vec![
             TDt{post_st: TPSS{shares: gez!(0), total_acb: sgez!(0.1), ..def()},
+                ..def()},
+        ]);
+    }
+
+    fn summary_gain_tx(amount: Decimal, af_name: &'static str) -> Tx {
+        let mut tx = TTx {
+            t_day: 0,
+            act: A::SummaryGain,
+            t_amt: gez!(1),
+            af_name,
+            ..def()
+        }
+        .x();
+        tx.action_specifics = crate::portfolio::TxActionSpecifics::SummaryGain(
+            crate::portfolio::SummaryGainTxSpecifics { amount },
+        );
+        tx
+    }
+
+    #[test]
+    #[rustfmt::skip]
+    fn test_summary_gain() {
+        // Applies the gain without touching shares or ACB.
+        let sptf = TPSS{shares: gez!(2), all_shares: gez!(8), total_acb: sgez!(20.0),
+            ..def()}.x();
+        let delta = delta_for_tx_ok(summary_gain_tx(rust_decimal_macros::dec!(3.5), ""), &sptf);
+        let exp_delta = TDt{post_st: TPSS{shares: gez!(2), all_shares: gez!(8),
+                                          total_acb: sgez!(20.0), ..def()},
+                            gain: sdec!(3.5),
+                            ..def()};
+        validate_delta_ref(delta, &exp_delta);
+
+        // Losses (negative amounts) are allowed, as are zero share balances.
+        let sptf = TPSS{shares: gez!(0), total_acb: sgez!(0), ..def()}.x();
+        let delta = delta_for_tx_ok(summary_gain_tx(rust_decimal_macros::dec!(-4.25), ""), &sptf);
+        let exp_delta = TDt{post_st: TPSS{shares: gez!(0), total_acb: sgez!(0), ..def()},
+                            gain: sdec!(-4.25),
+                            ..def()};
+        validate_delta_ref(delta, &exp_delta);
+
+        // Registered affiliates have no capital gains.
+        let sptf = TPSS{shares: gez!(5), total_acb: None, ..def()}.x();
+        let err = delta_for_tx_get_err(summary_gain_tx(rust_decimal_macros::dec!(1), "(R)"), &sptf);
+        assert!(err.contains("Registered affiliates"), "{err}");
+
+        // Never superficial, even with buys right after it.
+        let txs = vec![
+            summary_gain_tx(rust_decimal_macros::dec!(-5), ""),
+            TTx{t_day: 1, act: A::Buy, shares: gez!(1), price: gez!(1), ..def()}.x(),
+        ];
+        let deltas = txs_to_delta_list_no_err(txs);
+        validate_deltas(deltas, vec![
+            TDt{post_st: TPSS{shares: gez!(0), total_acb: sgez!(0), ..def()},
+                gain: sdec!(-5), ..def()},
+            TDt{post_st: TPSS{shares: gez!(1), total_acb: sgez!(1), ..def()},
                 ..def()},
         ]);
     }

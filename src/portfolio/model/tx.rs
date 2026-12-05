@@ -22,6 +22,9 @@ pub enum TxAction {
     CGDiv,    // Capital Gains Dividend (simply for tracking/adding capital gain)
     Sfla,     // Superficial loss ACB adjustment
     Split,    // Stock split/reverse-split
+    // A capital gain or loss carried forward from a summarized period
+    // (see --summarize-annual-gains). Like CGDiv, it affects neither shares nor ACB.
+    SummaryGain,
 }
 
 impl TxAction {
@@ -35,6 +38,7 @@ impl TxAction {
             TxAction::CGDiv => "CGDiv",
             TxAction::Sfla => "SfLA",
             TxAction::Split => "Split",
+            TxAction::SummaryGain => "SummaryGain",
         }
     }
 
@@ -49,6 +53,7 @@ impl TxAction {
             TxAction::CGDiv => "Cap. Gains Div.",
             TxAction::Sfla => "Sprfcl. Loss Adj.",
             TxAction::Split => "Split",
+            TxAction::SummaryGain => "Summarized Gain",
         }
     }
 }
@@ -584,6 +589,13 @@ pub struct SplitTxSpecifics {
     pub ratio: SplitRatio,
 }
 
+/// A capital gain (or loss, if negative) carried forward from a summarized period.
+/// The amount is a total, in CAD (local currency).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct SummaryGainTxSpecifics {
+    pub amount: Decimal,
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum TxActionSpecifics {
     Buy(BuyTxSpecifics),
@@ -594,6 +606,7 @@ pub enum TxActionSpecifics {
     CGDiv(DistTxSpecifics),
     Sfla(SflaTxSpecifics),
     Split(SplitTxSpecifics),
+    SummaryGain(SummaryGainTxSpecifics),
 }
 
 impl TxActionSpecifics {
@@ -607,6 +620,7 @@ impl TxActionSpecifics {
             TxActionSpecifics::CGDiv(_) => TxAction::CGDiv,
             TxActionSpecifics::Sfla(_) => TxAction::Sfla,
             TxActionSpecifics::Split(_) => TxAction::Split,
+            TxActionSpecifics::SummaryGain(_) => TxAction::SummaryGain,
         }
     }
 }
@@ -777,9 +791,11 @@ fn default_affiliate_for_action(act_specs: &TxActionSpecifics) -> Affiliate {
                 Affiliate::default()
             }
         }
+        // Summary gains are per-affiliate. They never apply to the global affiliate.
         TxActionSpecifics::Buy(_)
         | TxActionSpecifics::Sell(_)
-        | TxActionSpecifics::Sfla(_) => Affiliate::default(),
+        | TxActionSpecifics::Sfla(_)
+        | TxActionSpecifics::SummaryGain(_) => Affiliate::default(),
     }
 }
 
@@ -905,6 +921,9 @@ impl TryFrom<CsvTx> for Tx {
                     .stock_split_ratio
                     .ok_or(format!("Split \"{}\" not found", CsvCol::SPLIT_RATIO))?,
             }),
+            TxAction::SummaryGain => TxActionSpecifics::SummaryGain(
+                summary_gain_specifics_from_csv_tx(&csv_tx)?,
+            ),
         };
 
         let not_found_err =
@@ -913,6 +932,12 @@ impl TryFrom<CsvTx> for Tx {
         let affiliate = csv_tx
             .affiliate
             .unwrap_or_else(|| default_affiliate_for_action(&act_specs));
+        if affiliate.is_global() && act_specs.action() == TxAction::SummaryGain {
+            return Err(format!(
+                "{} cannot apply to the global affiliate",
+                TxAction::SummaryGain.med_pretty_str()
+            ));
+        }
 
         let tx = Tx {
             security: csv_tx
@@ -934,6 +959,46 @@ impl TryFrom<CsvTx> for Tx {
         }
         Ok(tx)
     }
+}
+
+fn summary_gain_specifics_from_csv_tx(
+    csv_tx: &CsvTx,
+) -> Result<SummaryGainTxSpecifics, String> {
+    let name = TxAction::SummaryGain.med_pretty_str();
+    if let Some(shares) = csv_tx.shares {
+        return Err(format!("{name} should not specify shares (found {shares})"));
+    }
+    if csv_tx.amount_per_share.is_some() {
+        return Err(format!(
+            "{name} must specify \"{}\", not \"{}\"",
+            CsvCol::TOTAL_AMOUNT,
+            CsvCol::AMOUNT_PER_SHARE
+        ));
+    }
+    let amount = csv_tx
+        .total_amount
+        .ok_or_else(|| format!("{name} \"{}\" not found", CsvCol::TOTAL_AMOUNT))?;
+
+    // Verify that this is either CAD or not specified
+    let maybe_curr_and_rate = get_valid_exchange_rate(
+        CsvCol::TX_CURR,
+        &csv_tx.tx_currency,
+        CsvCol::TX_FX,
+        &csv_tx.tx_curr_to_local_exchange_rate,
+    )?;
+    if let Some(curr_and_rate) = maybe_curr_and_rate {
+        if !curr_and_rate.is_default() {
+            return Err(format!("{name} currency must be CAD/default"));
+        }
+    }
+    if csv_tx.commission.is_some_and(|c| !c.is_zero()) {
+        return Err(format!("{name} should not specify a commission"));
+    }
+    if csv_tx.specified_superficial_loss.is_some() {
+        return Err(format!("{name} should not specify a superficial loss"));
+    }
+
+    Ok(SummaryGainTxSpecifics { amount })
 }
 
 fn populate_csvtx_fields_from_action_specifics(
@@ -1001,6 +1066,10 @@ fn populate_csvtx_fields_from_action_specifics(
         TxActionSpecifics::Split(s) => {
             tx.action = Some(TxAction::Split);
             tx.stock_split_ratio = Some(s.ratio.clone());
+        }
+        TxActionSpecifics::SummaryGain(s) => {
+            tx.action = Some(TxAction::SummaryGain);
+            tx.total_amount = Some(s.amount);
         }
     }
 }
@@ -1652,6 +1721,96 @@ mod tests {
         do_test_csvtx_to_tx_full_sell(true);
         do_test_csvtx_to_tx_full_sfla(true);
         do_test_csvtx_to_tx_full_dists(true);
+    }
+
+    #[test]
+    fn test_csvtx_to_tx_summary_gain() {
+        let sg_csvtx = |total: Decimal| CsvTx {
+            security: Some("FOO".to_string()),
+            trade_date: Some(parse_standard_date("2022-01-01").unwrap()),
+            settlement_date: Some(parse_standard_date("2022-01-01").unwrap()),
+            action: Some(TxAction::SummaryGain),
+            total_amount: Some(total),
+            read_index: 5,
+            ..CsvTx::default()
+        };
+
+        // Gains and losses are both valid
+        for amount in [dec!(12.34), dec!(-56.78), dec!(0)] {
+            let csvtx = sg_csvtx(amount);
+            let tx = Tx::try_from(csvtx.clone()).unwrap();
+            assert_big_struct_eq(
+                &tx,
+                &Tx {
+                    security: "FOO".to_string(),
+                    trade_date: csvtx.trade_date.unwrap(),
+                    settlement_date: csvtx.settlement_date.unwrap(),
+                    action_specifics: super::TxActionSpecifics::SummaryGain(
+                        super::SummaryGainTxSpecifics { amount },
+                    ),
+                    memo: String::new(),
+                    // Never the global affiliate
+                    affiliate: Affiliate::default(),
+                    read_index: 5,
+                },
+            );
+            assert_big_struct_eq(Tx::try_from(tx.to_csvtx()).unwrap(), tx);
+        }
+
+        // Explicit CAD is allowed
+        Tx::try_from(CsvTx {
+            tx_currency: Some(Currency::cad()),
+            tx_curr_to_local_exchange_rate: Some(dec!(1)),
+            ..sg_csvtx(dec!(-1))
+        })
+        .unwrap();
+
+        // Invalid
+        let err = |csvtx: CsvTx| Tx::try_from(csvtx).unwrap_err();
+        assert_eq!(
+            err(CsvTx {
+                total_amount: None,
+                ..sg_csvtx(dec!(1))
+            }),
+            "Summarized Gain \"total amount\" not found"
+        );
+        assert_eq!(
+            err(CsvTx {
+                total_amount: None,
+                amount_per_share: Some(dec!(1)),
+                ..sg_csvtx(dec!(1))
+            }),
+            "Summarized Gain must specify \"total amount\", not \"amount/share\""
+        );
+        assert_eq!(
+            err(CsvTx {
+                shares: Some(dec!(1)),
+                ..sg_csvtx(dec!(1))
+            }),
+            "Summarized Gain should not specify shares (found 1)"
+        );
+        assert_eq!(
+            err(CsvTx {
+                tx_currency: Some(Currency::usd()),
+                tx_curr_to_local_exchange_rate: Some(dec!(1.3)),
+                ..sg_csvtx(dec!(1))
+            }),
+            "Summarized Gain currency must be CAD/default"
+        );
+        assert_eq!(
+            err(CsvTx {
+                commission: Some(dec!(1)),
+                ..sg_csvtx(dec!(1))
+            }),
+            "Summarized Gain should not specify a commission"
+        );
+        assert_eq!(
+            err(CsvTx {
+                affiliate: Some(Affiliate::global()),
+                ..sg_csvtx(dec!(1))
+            }),
+            "Summarized Gain cannot apply to the global affiliate"
+        );
     }
 
     #[test]

@@ -304,7 +304,8 @@ fn get_superficial_loss_info(
             | TxActionSpecifics::RiCGDist(_)
             | TxActionSpecifics::RiDiv(_)
             | TxActionSpecifics::CGDiv(_)
-            | TxActionSpecifics::Sfla(_) => (),
+            | TxActionSpecifics::Sfla(_)
+            | TxActionSpecifics::SummaryGain(_) => (),
         }
     }
 
@@ -365,7 +366,8 @@ fn get_superficial_loss_info(
             | TxActionSpecifics::RiCGDist(_)
             | TxActionSpecifics::RiDiv(_)
             | TxActionSpecifics::CGDiv(_)
-            | TxActionSpecifics::Sfla(_) => (),
+            | TxActionSpecifics::Sfla(_)
+            | TxActionSpecifics::SummaryGain(_) => (),
         }
     }
 

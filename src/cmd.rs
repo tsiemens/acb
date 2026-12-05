@@ -94,6 +94,11 @@ pub struct Args {
 
     /// Summary will include transactions which represent annual capital gains/losses.
     ///
+    /// Each affiliate's holdings are summarized as a single Buy of its actual
+    /// share balance, plus one SummaryGain row per year with capital gains/losses
+    /// (dated Jan 1 of that year). SummaryGain rows record a gain (or loss, if
+    /// negative) without affecting shares or ACB.
+    ///
     /// Only valid with --summarize-before.
     #[arg(long, default_value_t = false)]
     pub summarize_annual_gains: bool,
