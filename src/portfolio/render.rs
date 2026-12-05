@@ -231,6 +231,7 @@ pub fn render_tx_table_model(
     let mut saw_superficial_loss = false;
     let mut saw_over_applied_sfl = false;
     let mut saw_t_slip_cap_gain = false;
+    let mut saw_summary_gain = false;
 
     for d in deltas {
         let mut superficial_loss_asterix = "".to_string();
@@ -393,6 +394,21 @@ pub fn render_tx_table_model(
                     acb_delta = None;
                 }
             }
+            super::TxActionSpecifics::SummaryGain(sg_specs) => {
+                // Not a real trade or distribution. Shares and ACB are unaffected,
+                // so only show the amount and the gain.
+                shares = None;
+                amount_str =
+                    ph.plus_minus_dollar(sg_specs.amount, SignDisplay::OnlyMinus);
+                if let Some(cap_gain) = d.capital_gain {
+                    capital_gains = Some(format!(
+                        "{} (S)",
+                        ph.plus_minus_dollar(cap_gain, SignDisplay::OnlyMinus),
+                    ));
+                    saw_summary_gain = true;
+                }
+                acb_delta = None;
+            }
             super::TxActionSpecifics::Sfla(sfla_specs) => {
                 amount_str = ph.curr_with_fx_str(
                     *sfla_specs.total_amount(),
@@ -495,6 +511,10 @@ pub fn render_tx_table_model(
         notes.push(s(
             " <gain> (T) = Capital gain that should appear on your T-Slip",
         ));
+    }
+    if saw_summary_gain {
+        notes.push(s(" <gain> (S) = Capital gain/loss carried forward from a \
+            summarized period (not a real transaction)"));
     }
     if saw_superficial_loss {
         notes.push(s(" SfL = Superficial loss adjustment"));
@@ -672,5 +692,51 @@ mod tests {
             wrap_str_to_width("Bla1 bla2 bla3 bla4", 10).as_str(),
             "Bla1 bla2\nbla3 bla4"
         );
+    }
+
+    #[test]
+    #[rustfmt::skip]
+    fn test_render_summary_gain() {
+        use rust_decimal_macros::dec;
+
+        use crate::gezdec as gez;
+        use crate::portfolio::{
+            bookkeeping::txs_to_delta_list, calc_security_cumulative_capital_gains,
+            testlib::TTx, SummaryGainTxSpecifics, TxAction as A, TxActionSpecifics,
+        };
+
+        let summary_gain = |t_day, amount| {
+            let mut tx = TTx{t_day, act: A::SummaryGain, t_amt: gez!(1),
+                             memo: "a gain summary".to_string(), ..Default::default()}.x();
+            tx.action_specifics =
+                TxActionSpecifics::SummaryGain(SummaryGainTxSpecifics { amount });
+            tx
+        };
+        // Summary rows come first for a security, so these are on a zero-share
+        // position.
+        let txs = vec![
+            summary_gain(0, dec!(-12.5)),
+            summary_gain(1, dec!(3)),
+            TTx{t_day: 2, act: A::Buy, shares: gez!(2), price: gez!(5),
+                ..Default::default()}.x(),
+        ];
+        let deltas = txs_to_delta_list(&txs).unwrap_full_deltas();
+        let gains = calc_security_cumulative_capital_gains(&deltas);
+        let table = super::render_tx_table_model(&deltas, &gains, false);
+
+        let col = |name: &str| table.header.iter().position(|h| h == name)
+            .unwrap_or_else(|| panic!("no column {name} in {:?}", table.header));
+        let row0 = &table.rows[0];
+        assert_eq!(row0[col("TX")], "Summarized Gain");
+        assert_eq!(row0[col("Amount")], "-$12.50");
+        assert_eq!(row0[col("Shares")], super::empty_cell());
+        assert_eq!(row0[col("Cap. Gain")], "-$12.50 (S)");
+        assert_eq!(row0[col("ACB +/-")], super::empty_cell());
+
+        let row1 = &table.rows[1];
+        assert_eq!(row1[col("Amount")], "$3.00");
+        assert_eq!(row1[col("Cap. Gain")], "$3.00 (S)");
+
+        assert!(table.notes.iter().any(|n| n.contains("(S) = Capital gain/loss carried forward")));
     }
 }

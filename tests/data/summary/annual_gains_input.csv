@@ -1,0 +1,12 @@
+security,trade date,settlement date,action,shares,amount/share,total amount,commission,currency,affiliate,memo
+AAA,2019-01-01,2019-01-01,Buy,100,10,,0,CAD,Default,Summary base (buy)
+AAA,2020-01-01,2020-01-01,SummaryGain,,,150.00,,,Default,2020 gain summary
+AAA,2021-01-01,2021-01-01,SummaryGain,,,-40.50,,,Default,2021 gain summary
+AAA,2022-03-01,2022-03-01,Sell,20,12,,0,CAD,Default,
+AAA,2022-06-01,2022-06-01,Buy,10,11,,0,CAD,Default,
+AAA,2023-05-01,2023-05-01,Sell,30,9,,0,CAD,Default,Loss year
+BBB,2021-02-01,2021-02-01,Buy,50,4,,0,CAD,Default,
+BBB,2021-02-01,2021-02-01,Buy,20,5,,0,CAD,B,
+BBB,2021-03-01,2021-03-01,Buy,10,4,,0,CAD,(R),
+BBB,2022-07-01,2022-07-01,Sell,50,6,,0,CAD,Default,Fully sold
+BBB,2023-08-01,2023-08-01,Sell,20,3,,0,CAD,B,"Fully sold, at a loss"

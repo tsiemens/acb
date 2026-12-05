@@ -23,6 +23,7 @@ fn parse_csv_action(value: &str) -> Result<TxAction, Error> {
         "cgdiv" => Ok(TxAction::CGDiv),
         "sfla" => Ok(TxAction::Sfla),
         "split" => Ok(TxAction::Split),
+        "summarygain" => Ok(TxAction::SummaryGain),
         _ => Err(format!("Invalid action '{value}'")),
     }
 }
@@ -910,5 +911,42 @@ mod tests {
             CC,2016-01-08,2016-01-10,CGDiv,,0.40,,,,,,,,,M10\n\
             "
                 .split("\n").map(|s| s.to_string()).collect::<Vec<String>>());
+    }
+
+    #[test]
+    fn test_summary_gain_csv_round_trip() {
+        let mut d_reader = CsvFileBuilder::with_custom_header_line(
+            "security,trade date,settlement date,action,shares,amount/share,\
+            total amount,currency,affiliate,memo\n",
+        )
+        .single_csv_reader_raw(&vec![
+            "FOO,2016-01-01,2016-01-01,SummaryGain,,,12.5,,,2016 gain summary",
+            "FOO,2017-01-01,2017-01-01,summarygain,,,-3.25,CAD,B,2017 gain summary",
+        ]);
+        let parsed_txs = parse_tx_csv(
+            &mut d_reader,
+            0,
+            &TxCsvParseOptions::default(),
+            &mut WriteHandle::empty_write_handle(),
+        )
+        .unwrap();
+        assert_eq!(parsed_txs[1].total_amount, Some(dec!(-3.25)));
+
+        let txs: Vec<CsvTx> = parsed_txs
+            .into_iter()
+            .map(|t| crate::portfolio::Tx::try_from(t).unwrap().to_csvtx())
+            .collect();
+        let mut str_writer = StringBuffer::new();
+        super::write_txs_to_csv(&txs, &mut str_writer).unwrap();
+
+        assert_vec_eq(
+            str_writer.as_str().split("\n").map(|s| s.to_string()).collect::<Vec<String>>(),
+            "security,trade date,settlement date,action,shares,amount/share,total amount,\
+                commission,currency,affiliate,memo\n\
+            FOO,2016-01-01,2016-01-01,SummaryGain,,,12.50,,,Default,2016 gain summary\n\
+            FOO,2017-01-01,2017-01-01,SummaryGain,,,-3.25,,,B,2017 gain summary\n\
+            "
+            .split("\n").map(|s| s.to_string()).collect::<Vec<String>>(),
+        );
     }
 }
