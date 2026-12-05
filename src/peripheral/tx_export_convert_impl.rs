@@ -264,7 +264,7 @@ pub fn convert_csv_broker_txs(
 /// transaction csv format.
 /// Supports Questrade (.xlsx) and RBC Direct Investing (.csv).
 #[derive(Parser, Debug)]
-#[command(author, about)]
+#[command(author, about, styles = crate::util::cli_style::CLI_STYLES)]
 pub struct Args {
     /// Table file exported from your brokerage platform.
     /// A .xlsx for Questrade, a .csv for RBC Direct Investing.

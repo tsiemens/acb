@@ -63,7 +63,7 @@ fn add_csv_file_as_sheet(wb: &mut Workbook, csv_fname: &str) -> Result<(), SErro
 
 /// A convenience script to convert csv to xlsx
 #[derive(Parser, Debug)]
-#[command(author, version, about)]
+#[command(author, version, about, styles = acb::util::cli_style::CLI_STYLES)]
 pub struct Args {
     /// One or more CSV files. Each will be placed in its own sheet
     #[arg(required = true)]

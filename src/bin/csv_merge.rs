@@ -3,7 +3,7 @@ use clap::Parser;
 
 /// A convenience script to merge CSV files to stdout
 #[derive(Parser, Debug)]
-#[command(author, version, about)]
+#[command(author, version, about, styles = acb::util::cli_style::CLI_STYLES)]
 pub struct Args {
     /// One or more CSV files. Rows are written in the provided order.
     #[arg(required = true)]

@@ -445,7 +445,7 @@ fn render_table_for_statements(statements: &Vec<StatementFmvs>) -> RenderTable {
 /// Produces a CSV (to stdout) with the total FMV of each month, and the FMV of
 /// each held security.
 #[derive(Parser, Debug)]
-#[command(author, about, long_about = None)]
+#[command(author, about, long_about = None, styles = crate::util::cli_style::CLI_STYLES)]
 struct Args {
     /// Questrade statement PDFs
     #[arg(required = true)]

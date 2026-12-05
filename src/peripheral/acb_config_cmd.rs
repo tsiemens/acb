@@ -64,7 +64,7 @@ enum Command {
 
 /// A tool to update the common ACB user config file.
 #[derive(Parser, Debug)]
-#[command(author, about, long_about)]
+#[command(author, about, long_about, styles = crate::util::cli_style::CLI_STYLES)]
 struct Args {
     #[command(subcommand)]
     pub command: Command,

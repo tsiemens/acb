@@ -41,6 +41,7 @@ the equivalent value in the default (local) currency.",
 
 #[derive(Parser, Debug)]
 #[command(version = crate::app::ACB_APP_VERSION,
+          styles = crate::util::cli_style::CLI_STYLES,
           about = ABOUT, long_about = get_long_about())]
 pub struct Args {
     #[arg(required = true)]

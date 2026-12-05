@@ -28,7 +28,7 @@ impl std::fmt::Display for ReaderArg {
 /// can be regenerated if it is noticed that the behaviour of pdf_extract changes in
 /// a material way.
 #[derive(Parser, Debug)]
-#[command(author, about, long_about)]
+#[command(author, about, long_about, styles = acb::util::cli_style::CLI_STYLES)]
 struct Args {
     /// Input file
     #[arg(required = true)]

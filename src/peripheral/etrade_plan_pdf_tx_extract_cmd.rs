@@ -274,7 +274,7 @@ fn render_txs_from_data(
 /// --no-sell-to-cover-pair was passed (ESPP entries are unaffected).
 /// For best results with RSUs, use the individual benefit confirmation PDFs.
 #[derive(Parser, Debug)]
-#[command(author, about, long_about)]
+#[command(author, about, long_about, styles = crate::util::cli_style::CLI_STYLES)]
 pub struct Args {
     /// ETRADE statement PDFs, BenefitHistory xlsx files, or plain .txt files.
     ///

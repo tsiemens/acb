@@ -1,4 +1,5 @@
 pub mod basic;
+pub mod cli_style;
 pub mod date;
 pub mod decimal;
 pub mod http;
