@@ -41,6 +41,8 @@ pub struct Options {
     pub csv_output_dir: Option<String>,
     pub csv_output_zip: Option<String>,
     pub csv_parse_options: TxCsvParseOptions,
+    /// Add ANSI colours to console text tables. Ignored for CSV output.
+    pub text_color: bool,
 }
 
 impl Options {
@@ -63,6 +65,7 @@ impl Default for Options {
             csv_output_dir: None,
             csv_output_zip: None,
             csv_parse_options: TxCsvParseOptions::default(),
+            text_color: false,
         }
     }
 }

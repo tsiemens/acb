@@ -195,6 +195,7 @@ fn test_render_total_costs() {
                 footer: vec![],
                 notes: notes.clone(),
                 errors: vec![],
+                ..Default::default()
             };
 
             assert_tables_equal(1, exp, costs_tables.total);
@@ -208,6 +209,7 @@ fn test_render_total_costs() {
                 footer: vec![],
                 notes: notes.clone(),
                 errors: vec![],
+                ..Default::default()
             };
 
             assert_tables_equal(2, exp_year, costs_tables.yearly);

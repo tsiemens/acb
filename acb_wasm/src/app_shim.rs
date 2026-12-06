@@ -503,6 +503,7 @@ pub async fn run_acb_app_summary(
         footer: vec![],
         notes: vec![],
         errors,
+        ..Default::default()
     });
 
     Ok(AppSummaryResultOk {
