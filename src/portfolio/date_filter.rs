@@ -137,10 +137,13 @@ pub fn filter_delta_results_to_date_range(
                     }
                     DeltaListResult(Ok(filtered))
                 }
-                Err(e) => DeltaListResult(Err(TxDeltaListError::new(
-                    filter_deltas_to_date_range(&e.partial_deltas, range),
-                    e.err_msg,
-                ))),
+                Err(e) => DeltaListResult(Err(TxDeltaListError {
+                    partial_deltas: filter_deltas_to_date_range(
+                        &e.partial_deltas,
+                        range,
+                    ),
+                    ..e
+                })),
             };
             Some((sec, res))
         })

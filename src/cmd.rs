@@ -138,6 +138,27 @@ pub struct Args {
     #[arg(long, default_value_t = false)]
     pub summarize_annual_gains: bool,
 
+    /// Print the holdings as of the end of this date (YYYY-MM-DD, or "today"),
+    /// instead of the transaction tables. (--help for more)
+    ///
+    /// Prints one row per security and affiliate with a non-zero share
+    /// balance (or ACB), with its shares, total ACB, ACB per share, and the
+    /// settlement date of its last transaction.
+    ///
+    /// Dates are compared against the settlement date. ACB is calculated
+    /// using all transactions, so the values include adjustments (RoC,
+    /// splits, superficial losses, etc.) up to the date. Errors in
+    /// transactions after the date are ignored.
+    ///
+    /// ACB is not tracked for registered affiliates, so it is shown as N/A.
+    ///
+    /// Respects --affiliate, --security, and --print-full-values.
+    /// With -d or -z, writes a single holdings.csv.
+    #[arg(long, value_name = "DATE", value_parser = parse_date_or_today_arg,
+          conflicts_with_all = ["from_date", "to_date", "year", "summarize_before",
+                                "total_costs"])]
+    pub holdings_as_of: Option<Date>,
+
     /// Print total costs across all securities (default, non-registered affiliate only)
     #[arg(long, default_value_t = false)]
     pub total_costs: bool,
@@ -171,6 +192,8 @@ pub struct Args {
     /// combined/ is still written, and still includes all affiliates.
     /// --security and the date filters apply to every file.
     ///
+    /// With --holdings-as-of, only DIR/holdings.csv is written.
+    ///
     /// With --verbose, the path of each written file is printed to stderr.
     /// Not used with --summarize-before, which always prints to stdout.
     #[arg(short = 'd', long, value_name = "DIR", verbatim_doc_comment)]
@@ -195,6 +218,13 @@ pub struct Args {
 
 fn parse_date_arg(s: &str) -> Result<Date, String> {
     parse_standard_date(s).map_err(|e| e.to_string())
+}
+
+fn parse_date_or_today_arg(s: &str) -> Result<Date, String> {
+    if s.eq_ignore_ascii_case("today") {
+        return Ok(crate::util::date::today_local());
+    }
+    parse_date_arg(s)
 }
 
 const STDIN_CSV_ARG: &str = "-";
@@ -295,6 +325,7 @@ pub fn command_main() -> Result<(), ExitCode> {
         date_render_filter,
         render_full_dollar_values: args.print_full_values,
         summary_mode_latest_date: None, // set below
+        holdings_as_of: args.holdings_as_of,
         split_annual_summary_gains: args.summarize_annual_gains,
         render_total_costs: args.total_costs,
         csv_output_dir: args.csv_output_dir,
