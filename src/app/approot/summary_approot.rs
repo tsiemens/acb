@@ -39,7 +39,6 @@ pub enum AppSummaryRenderOutput {
 
 /// Result type for summary mode, containing structured summary data, CSV text,
 /// and warnings/errors.
-#[cfg(target_arch = "wasm32")]
 pub struct AppSummaryRenderResult {
     pub output: AppSummaryRenderOutput,
     pub warnings: Vec<String>,
@@ -217,7 +216,6 @@ async fn run_acb_app_summary_to_model(
 /// Runs the summary mode and returns a structured result and CSV text output.
 ///
 /// Target user: WASM bindings
-#[cfg(target_arch = "wasm32")]
 pub async fn run_acb_app_summary_to_render_model(
     latest_date: Date,
     csv_file_readers: Vec<DescribedReader>,
