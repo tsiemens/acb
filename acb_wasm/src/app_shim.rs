@@ -126,6 +126,7 @@ pub async fn run_acb_app(
         RENDER_TOTAL_COSTS,
         AppRenderMode::Default,
         None,
+        None,
         &mut rate_loader,
         err_write_handle,
     )
@@ -246,6 +247,7 @@ pub async fn run_acb_app_for_export(
         render_full_dollar_values,
         RENDER_TOTAL_COSTS,
         AppRenderMode::ByAffiliateIfMultiple,
+        None,
         None,
         &mut rate_loader,
         err_write_handle,

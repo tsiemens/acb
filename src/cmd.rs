@@ -2,12 +2,13 @@ use std::io::Write;
 use std::{path::PathBuf, process::ExitCode};
 
 use clap::Parser;
+use time::Date;
 
 use crate::app::run_acb_app_to_console;
 use crate::fx::io::{CsvRatesCache, JsonRemoteRateLoader, RateLoader};
 use crate::portfolio::io::tx_csv::TxCsvParseOptions;
 use crate::portfolio::AffiliateFilter;
-use crate::util::date::{parse_dyn_date_format, parse_standard_date};
+use crate::util::date::{parse_dyn_date_format, parse_standard_date, DateRange};
 use crate::util::http::standalone::StandaloneAppRequester;
 use crate::{
     portfolio::csv_common::CsvCol,
@@ -69,6 +70,33 @@ pub struct Args {
     #[arg(long, alias = "symbol")]
     pub security: Option<regex::Regex>,
 
+    /// Only render transactions settling on or after this date
+    /// (YYYY-MM-DD format). (--help for more)
+    ///
+    /// This only filters output. ACB is still calculated using all
+    /// transactions, so every rendered value is the same as without the filter.
+    ///
+    /// Each security's table starts with a display-only opening balance row
+    /// (one per affiliate with a position), dated the day before this date.
+    /// Securities with no transactions in the range are only shown if they
+    /// have an opening balance.
+    ///
+    /// Dates are compared against the settlement date, which is also what
+    /// determines the year of a capital gain. The aggregate gains table only
+    /// includes gains in the range.
+    #[arg(long, value_parser = parse_date_arg)]
+    pub from_date: Option<Date>,
+
+    /// Only render transactions settling on or before this date
+    /// (YYYY-MM-DD format). See --from-date.
+    #[arg(long, value_parser = parse_date_arg)]
+    pub to_date: Option<Date>,
+
+    /// Only render transactions settling in this year. Shorthand for
+    /// --from-date YYYY-01-01 --to-date YYYY-12-31.
+    #[arg(long, conflicts_with_all = ["from_date", "to_date"])]
+    pub year: Option<i32>,
+
     /// Download exchange rates, even if they are cached
     #[arg(short, long, default_value_t = false)]
     pub force_download: bool,
@@ -93,7 +121,7 @@ pub struct Args {
     ///
     /// You should include all transactions made up to the
     /// present for an accurate summary.
-    #[arg(long)]
+    #[arg(long, conflicts_with_all = ["from_date", "to_date", "year"])]
     pub summarize_before: Option<String>,
 
     /// Summary will include transactions which represent annual capital gains/losses.
@@ -127,6 +155,29 @@ pub struct Args {
     pub config: Option<PathBuf>,
 }
 
+fn parse_date_arg(s: &str) -> Result<Date, String> {
+    parse_standard_date(s).map_err(|e| e.to_string())
+}
+
+/// Gets the date render filter from --from-date, --to-date, and --year
+fn get_date_render_filter(args: &Args) -> Result<Option<DateRange>, String> {
+    if let Some(year) = args.year {
+        if Date::from_calendar_date(year, time::Month::January, 1).is_err() {
+            return Err(format!("Invalid --year {year}"));
+        }
+        return Ok(Some(DateRange::for_year(year)));
+    }
+    if args.from_date.is_none() && args.to_date.is_none() {
+        return Ok(None);
+    }
+    let start = args.from_date.unwrap_or(Date::MIN);
+    let end = args.to_date.unwrap_or(Date::MAX);
+    if start > end {
+        return Err(format!("--from-date ({start}) is after --to-date ({end})"));
+    }
+    Ok(Some(DateRange::new(start, end)))
+}
+
 pub fn command_main() -> Result<(), ExitCode> {
     crate::tracing::setup_tracing();
 
@@ -137,6 +188,14 @@ pub fn command_main() -> Result<(), ExitCode> {
     }
 
     let mut err_printer = WriteHandle::stderr_write_handle();
+
+    let date_render_filter = match get_date_render_filter(&args) {
+        Ok(f) => f,
+        Err(e) => {
+            write_errln!(err_printer, "Error: {e}");
+            return Err(ExitCode::FAILURE);
+        }
+    };
 
     let mut csv_readers =
         Vec::<DescribedReader>::with_capacity(args.csv_files.len());
@@ -161,6 +220,7 @@ pub fn command_main() -> Result<(), ExitCode> {
     let mut options = crate::app::Options {
         affiliate_render_filter: args.affiliate.map(|f| AffiliateFilter::new(&f)),
         security_render_filter: args.security,
+        date_render_filter,
         render_full_dollar_values: args.print_full_values,
         summary_mode_latest_date: None, // set below
         split_annual_summary_gains: args.summarize_annual_gains,
