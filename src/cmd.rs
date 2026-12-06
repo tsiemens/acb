@@ -45,7 +45,11 @@ the equivalent value in the default (local) currency.",
           styles = crate::util::cli_style::CLI_STYLES,
           about = ABOUT, long_about = get_long_about())]
 pub struct Args {
-    #[arg(required = true)]
+    /// Transaction CSV files. All files are merged before calculating.
+    ///
+    /// Use "-" to read a CSV from stdin (at most once). It is parsed and
+    /// merged the same way as a file, and is called "<stdin>" in errors.
+    #[arg(required = true, value_name = "CSV_FILES")]
     csv_files: Vec<String>,
 
     /// Print verbose output
@@ -193,6 +197,37 @@ fn parse_date_arg(s: &str) -> Result<Date, String> {
     parse_standard_date(s).map_err(|e| e.to_string())
 }
 
+const STDIN_CSV_ARG: &str = "-";
+const STDIN_CSV_DESC: &str = "<stdin>";
+
+/// Creates a reader for each CSV file argument. A "-" argument reads a CSV
+/// from stdin (via read_stdin), and may only appear once.
+fn csv_readers_from_args(
+    csv_files: &[String],
+    read_stdin: impl FnOnce() -> std::io::Result<String>,
+) -> Result<Vec<DescribedReader>, String> {
+    if csv_files.iter().filter(|f| *f == STDIN_CSV_ARG).count() > 1 {
+        return Err(format!(
+            "\"{STDIN_CSV_ARG}\" (stdin) may only be given once"
+        ));
+    }
+
+    let mut read_stdin = Some(read_stdin);
+    let mut csv_readers = Vec::<DescribedReader>::with_capacity(csv_files.len());
+    for csv_name in csv_files {
+        let reader = if csv_name == STDIN_CSV_ARG {
+            let read_stdin = read_stdin.take().unwrap();
+            let data = read_stdin()
+                .map_err(|e| format!("Failed to read {STDIN_CSV_DESC}: {e}"))?;
+            DescribedReader::from_string(STDIN_CSV_DESC.to_string(), data)
+        } else {
+            DescribedReader::from_file_path(PathBuf::from(csv_name))
+        };
+        csv_readers.push(reader);
+    }
+    Ok(csv_readers)
+}
+
 /// Gets the date render filter from --from-date, --to-date, and --year
 fn get_date_render_filter(args: &Args) -> Result<Option<DateRange>, String> {
     if let Some(year) = args.year {
@@ -231,12 +266,15 @@ pub fn command_main() -> Result<(), ExitCode> {
         }
     };
 
-    let mut csv_readers =
-        Vec::<DescribedReader>::with_capacity(args.csv_files.len());
-    for csv_name in args.csv_files {
-        let reader = DescribedReader::from_file_path(PathBuf::from(csv_name));
-        csv_readers.push(reader);
-    }
+    let csv_readers = match csv_readers_from_args(&args.csv_files, || {
+        std::io::read_to_string(std::io::stdin())
+    }) {
+        Ok(r) => r,
+        Err(e) => {
+            write_errln!(err_printer, "Error: {e}");
+            return Err(ExitCode::FAILURE);
+        }
+    };
 
     let csv_parse_options = TxCsvParseOptions {
         date_format: match args.date_fmt {
@@ -311,4 +349,51 @@ pub fn command_main() -> Result<(), ExitCode> {
         err_printer,
     ))
     .map_err(|_| ExitCode::FAILURE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::csv_readers_from_args;
+    use crate::util::rw::DescribedReader;
+
+    fn args(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn descs(readers: &[DescribedReader]) -> Vec<&str> {
+        readers.iter().map(|r| r.desc()).collect()
+    }
+
+    #[test]
+    fn test_csv_readers_from_args() {
+        let no_stdin = || -> std::io::Result<String> { panic!("stdin read") };
+
+        // Files only. Stdin is never read.
+        let readers =
+            csv_readers_from_args(&args(&["a.csv", "b.csv"]), no_stdin).unwrap();
+        assert_eq!(descs(&readers), vec!["a.csv", "b.csv"]);
+
+        // Stdin mixed with files, order preserved.
+        let readers = csv_readers_from_args(&args(&["a.csv", "-", "b.csv"]), || {
+            Ok("stdin data".to_string())
+        })
+        .unwrap();
+        assert_eq!(descs(&readers), vec!["a.csv", "<stdin>", "b.csv"]);
+        match &readers[1] {
+            DescribedReader::String((_, data)) => assert_eq!(data, "stdin data"),
+            _ => panic!("Expected string reader"),
+        }
+
+        // Stdin more than once
+        let err = csv_readers_from_args(&args(&["-", "a.csv", "-"]), no_stdin)
+            .unwrap_err();
+        assert_eq!(err, "\"-\" (stdin) may only be given once");
+
+        // Stdin read failure
+        let err = csv_readers_from_args(&args(&["-"]), || {
+            Err(std::io::Error::other("boom"))
+        })
+        .unwrap_err();
+        assert_eq!(err, "Failed to read <stdin>: boom");
+    }
 }

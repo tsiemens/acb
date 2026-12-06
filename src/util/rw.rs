@@ -151,6 +151,7 @@ impl io::Write for WriteHandle {
 // where we want to track the name along with it.
 // Though it may be pre-read, in which case, we can just store
 // the string.
+#[derive(Debug)]
 pub enum DescribedReader {
     String((String, String)),
     FilePath(PathBuf),
