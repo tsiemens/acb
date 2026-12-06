@@ -553,8 +553,11 @@ pub fn render_tx_table_model(
 ///	| 2000             | xxxx.xx       |
 ///	| 2001             | xxxx.xx       |
 ///	| Since inception  | xxxx.xx       |
+///
+/// The last row's label is total_row_label (e.g. "Since inception").
 pub fn render_aggregate_capital_gains(
     gains: &CumulativeCapitalGains,
+    total_row_label: &str,
     render_full_dollar_values: bool,
 ) -> RenderTable {
     let s = String::from;
@@ -574,7 +577,7 @@ pub fn render_aggregate_capital_gains(
     }
 
     rows.push(vec![
-        s("Since inception"),
+        s(total_row_label),
         ph.plus_minus_dollar(gains.capital_gains_total, SignDisplay::OnlyMinus),
     ]);
 

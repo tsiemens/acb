@@ -4,7 +4,11 @@ use std::io::Write;
 use regex::Regex;
 
 use crate::app::config::AcbConfig;
+use crate::portfolio::date_filter::{
+    date_range_has_start, filter_delta_results_to_date_range,
+};
 use crate::portfolio::Affiliate;
+use crate::util::date::DateRange;
 use crate::{
     app::approot::approot_common::{self, AppRenderMode, Error},
     fx::io::RateLoader,
@@ -121,6 +125,7 @@ fn collect_affiliate_normalized_names(
 fn extract_deltas_and_render(
     deltas_results_by_sec: &HashMap<Security, DeltaListResult>,
     render_full_dollar_values: bool,
+    date_render_filter: Option<&DateRange>,
 ) -> (CalcRenderVariant, Vec<TxDelta>) {
     let gains = get_cumulative_capital_gains(deltas_results_by_sec);
     let default_gains = CumulativeCapitalGains::default();
@@ -146,8 +151,16 @@ fn extract_deltas_and_render(
         sec_render_tables.insert(sec.clone(), table_model);
     }
 
+    // When earlier rows are filtered out, the total is no longer since inception.
+    let total_label = match date_render_filter {
+        Some(range) if date_range_has_start(range) => {
+            format!("Total since {}", range.start)
+        }
+        _ => "Since inception".to_string(),
+    };
     let cumulative_gains_table = render_aggregate_capital_gains(
         &gains.aggregate_gains,
+        &total_label,
         render_full_dollar_values,
     );
 
@@ -189,6 +202,7 @@ pub async fn run_acb_app_to_render_model(
     render_total_costs: bool,
     app_render_mode: AppRenderMode,
     security_render_filter: Option<&Regex>,
+    date_render_filter: Option<&DateRange>,
     rate_loader: &mut RateLoader,
     err_printer: WriteHandle,
 ) -> Result<AppRenderResult, Error> {
@@ -206,6 +220,10 @@ pub async fn run_acb_app_to_render_model(
     if let Some(sec_filter) = security_render_filter {
         deltas_results_by_sec.retain(|sec, _| sec_filter.is_match(sec));
     }
+    if let Some(range) = date_render_filter {
+        deltas_results_by_sec =
+            filter_delta_results_to_date_range(deltas_results_by_sec, range);
+    }
 
     match app_render_mode {
         AppRenderMode::Default => {
@@ -215,8 +233,11 @@ pub async fn run_acb_app_to_render_model(
                     filter_deltas_by_affiliate(&deltas_results_by_sec, filter)
                 }
             };
-            let (variant, all_deltas) =
-                extract_deltas_and_render(&filtered, render_full_dollar_values);
+            let (variant, all_deltas) = extract_deltas_and_render(
+                &filtered,
+                render_full_dollar_values,
+                date_render_filter,
+            );
             let costs_tables = compute_costs_tables(
                 all_deltas,
                 render_total_costs,
@@ -235,6 +256,7 @@ pub async fn run_acb_app_to_render_model(
                 let (variant, all_deltas) = extract_deltas_and_render(
                     &deltas_results_by_sec,
                     render_full_dollar_values,
+                    date_render_filter,
                 );
                 let costs_tables = compute_costs_tables(
                     all_deltas,
@@ -250,6 +272,7 @@ pub async fn run_acb_app_to_render_model(
                 let (unfiltered_variant, all_deltas) = extract_deltas_and_render(
                     &deltas_results_by_sec,
                     render_full_dollar_values,
+                    date_render_filter,
                 );
                 let costs_tables = compute_costs_tables(
                     all_deltas,
@@ -273,6 +296,7 @@ pub async fn run_acb_app_to_render_model(
                     let (variant, _) = extract_deltas_and_render(
                         &filtered,
                         render_full_dollar_values,
+                        date_render_filter,
                     );
                     by_affiliate.insert(af_name, variant);
                 }
@@ -428,6 +452,7 @@ pub async fn run_acb_app_to_writer(
     render_total_costs: bool,
     app_render_mode: AppRenderMode,
     security_render_filter: Option<&Regex>,
+    date_render_filter: Option<&DateRange>,
     rate_loader: &mut RateLoader,
     mut err_printer: WriteHandle,
 ) -> Result<AppRenderResult, ()> {
@@ -440,6 +465,7 @@ pub async fn run_acb_app_to_writer(
         render_total_costs,
         app_render_mode,
         security_render_filter,
+        date_render_filter,
         rate_loader,
         err_printer.clone(),
     )
@@ -472,6 +498,7 @@ mod tests {
     use crate::portfolio::io::tx_csv::testlib::TestTxCsvRow as Row;
     use crate::portfolio::AffiliateFilter;
     use crate::testlib::{assert_re, assert_vec_eq};
+    use crate::util::date::DateRange;
     use crate::{
         app::{
             approot::approot_common::AppRenderMode,
@@ -557,6 +584,7 @@ mod tests {
             render_costs,
             AppRenderMode::Default,
             None,
+            None,
             &mut make_empty_test_rate_loader(),
             WriteHandle::empty_write_handle(),
         ))
@@ -614,6 +642,7 @@ mod tests {
             false,
             false,
             AppRenderMode::Default,
+            None,
             None,
             &mut make_empty_test_rate_loader(),
             WriteHandle::empty_write_handle(),
@@ -758,6 +787,7 @@ mod tests {
             render_costs,
             AppRenderMode::Default,
             None,
+            None,
             &mut make_empty_test_rate_loader(),
             WriteHandle::empty_write_handle(),
         ))
@@ -800,6 +830,7 @@ mod tests {
             render_costs,
             AppRenderMode::Default,
             None,
+            None,
             &mut make_empty_test_rate_loader(),
             WriteHandle::empty_write_handle(),
         ))
@@ -836,6 +867,7 @@ mod tests {
                 false,
                 AppRenderMode::Default,
                 filter,
+                None,
                 &mut make_empty_test_rate_loader(),
                 WriteHandle::empty_write_handle(),
             ))
@@ -862,6 +894,112 @@ mod tests {
         // No match
         let re = Regex::new("^OO$").unwrap();
         assert_eq!(get_default_security_tables(&run(Some(&re))).len(), 0);
+    }
+
+    #[test]
+    fn test_date_render_filter() {
+        #[rustfmt::skip]
+        let make_readers = || CsvFileBuilder::with_all_modern_headers()
+            .split_csv_rows(&vec![3, 5], &vec![
+                Row{sec: "FOO", td: "2016-01-03", sd: "2016-01-05",
+                    a: "Buy", sh: "10", aps: "1", cur: "CAD", ..Row::default()},
+                Row{sec: "FOO", td: "2016-01-04", sd: "2016-01-06",
+                    a: "Sell", sh: "4", aps: "2", cur: "CAD", ..Row::default()},
+                // Trades in 2016, but settles in 2017
+                Row{sec: "FOO", td: "2016-12-30", sd: "2017-01-03",
+                    a: "Buy", sh: "3", aps: "3", cur: "CAD", af: "B", ..Row::default()},
+                Row{sec: "FOO", td: "2017-03-01", sd: "2017-03-03",
+                    a: "Sell", sh: "2", aps: "5", cur: "CAD", ..Row::default()},
+                Row{sec: "FOO", td: "2018-03-01", sd: "2018-03-03",
+                    a: "Sell", sh: "1", aps: "5", cur: "CAD", ..Row::default()},
+                Row{sec: "BAR", td: "2016-01-03", sd: "2016-01-05",
+                    a: "Buy", sh: "10", aps: "1", cur: "CAD", ..Row::default()},
+                Row{sec: "BAZ", td: "2016-01-03", sd: "2016-01-05",
+                    a: "Buy", sh: "10", aps: "1", cur: "CAD", ..Row::default()},
+                Row{sec: "BAZ", td: "2016-01-04", sd: "2016-01-06",
+                    a: "Sell", sh: "10", aps: "1", cur: "CAD", ..Row::default()},
+            ]);
+
+        let run = |af_filter: Option<AffiliateFilter>,
+                   sec_filter: Option<&Regex>,
+                   range: Option<&DateRange>| {
+            block_on(run_acb_app_to_render_model(
+                make_readers(),
+                &TxCsvParseOptions::default(),
+                None,
+                af_filter,
+                false,
+                false,
+                AppRenderMode::Default,
+                sec_filter,
+                range,
+                &mut make_empty_test_rate_loader(),
+                WriteHandle::empty_write_handle(),
+            ))
+            .unwrap()
+        };
+        let agg_rows = |res: &AppRenderResult| match &res.output {
+            CalcRenderOutput::Default(v) => v.aggregate_gains_table.rows.clone(),
+            _ => panic!(),
+        };
+        let opening_memo = crate::portfolio::date_filter::OPENING_BALANCE_MEMO;
+        let memo_col = 15;
+
+        let unfiltered = run(None, None, None);
+        let unfiltered_foo = &get_default_security_tables(&unfiltered)["FOO"];
+        assert_eq!(unfiltered_foo.rows.len(), 5);
+
+        let y2017 = DateRange::for_year(2017);
+        let res = run(None, None, Some(&y2017));
+        let tables = get_default_security_tables(&res);
+        // BAZ was closed before 2017, so is not shown.
+        // BAR has no activity, but still has an open position.
+        let mut secs: Vec<&String> = tables.keys().collect();
+        secs.sort();
+        assert_eq!(secs, vec!["BAR", "FOO"]);
+        assert_eq!(tables["BAR"].rows.len(), 1);
+        assert_eq!(tables["BAR"].rows[0][memo_col], opening_memo);
+
+        // FOO: The opening balance, then the rows settling in 2017, which are
+        // exactly the same as when unfiltered.
+        let foo = &tables["FOO"];
+        assert_eq!(foo.rows.len(), 3);
+        let opening = &foo.rows[0];
+        assert_eq!(opening[memo_col], opening_memo);
+        assert_eq!(opening[1], "2016-12-31"); // Trade date
+        assert_eq!(opening[3], "Balance");
+        assert_eq!(opening[10], "6"); // Share balance
+        assert_eq!(opening[12], "$6.00"); // New ACB
+        assert_eq!(foo.rows[1..], unfiltered_foo.rows[2..4]);
+        // Gains are only for 2017
+        assert_eq!(get_total_cap_gain(foo), "$8.00");
+        assert_eq!(
+            agg_rows(&res),
+            vec![
+                vec!["2017".to_string(), "$8.00".to_string()],
+                vec!["Total since 2017-01-01".to_string(), "$8.00".to_string()],
+            ]
+        );
+
+        // With an affiliate filter. B had no position before 2017.
+        let res = run(Some(AffiliateFilter::new("B")), None, Some(&y2017));
+        let tables = get_default_security_tables(&res);
+        assert_eq!(tables.len(), 1);
+        assert_eq!(tables["FOO"].rows, unfiltered_foo.rows[2..3]);
+
+        // With a security filter
+        let re = Regex::new("^BAR$").unwrap();
+        let res = run(None, Some(&re), Some(&y2017));
+        let tables = get_default_security_tables(&res);
+        assert_eq!(tables.len(), 1);
+        assert!(tables.contains_key("BAR"));
+
+        // End date only. Total is still since inception.
+        let range = DateRange::new(time::Date::MIN, y2017.end);
+        let res = run(None, None, Some(&range));
+        let foo = &get_default_security_tables(&res)["FOO"];
+        assert_eq!(foo.rows, unfiltered_foo.rows[..4]);
+        assert_eq!(agg_rows(&res).last().unwrap()[0], "Since inception");
     }
 
     #[test]
@@ -905,6 +1043,7 @@ mod tests {
             false,
             AppRenderMode::Default,
             None,
+            None,
             &mut make_empty_test_rate_loader(),
             WriteHandle::empty_write_handle(),
         ))
@@ -923,6 +1062,7 @@ mod tests {
             false,
             false,
             AppRenderMode::Default,
+            None,
             None,
             &mut make_empty_test_rate_loader(),
             WriteHandle::empty_write_handle(),
@@ -944,6 +1084,7 @@ mod tests {
             false,
             false,
             AppRenderMode::Default,
+            None,
             None,
             &mut make_empty_test_rate_loader(),
             WriteHandle::empty_write_handle(),
@@ -993,6 +1134,7 @@ mod tests {
             false,
             AppRenderMode::Default,
             None,
+            None,
             &mut make_empty_test_rate_loader(),
             WriteHandle::empty_write_handle(),
         ))
@@ -1027,6 +1169,7 @@ mod tests {
             false,
             AppRenderMode::Default,
             None,
+            None,
             &mut make_empty_test_rate_loader(),
             WriteHandle::empty_write_handle(),
         ))
@@ -1059,6 +1202,7 @@ mod tests {
             false,
             false,
             AppRenderMode::Default,
+            None,
             None,
             &mut make_empty_test_rate_loader(),
             WriteHandle::empty_write_handle(),
@@ -1102,6 +1246,7 @@ mod tests {
             false,
             false,
             AppRenderMode::Default,
+            None,
             None,
             &mut make_empty_test_rate_loader(),
             WriteHandle::empty_write_handle(),

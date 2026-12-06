@@ -1,6 +1,7 @@
 pub mod bookkeeping;
 pub mod csv_common;
 mod cumulative_gains;
+pub mod date_filter;
 pub mod global_affiliate_txs;
 pub mod io;
 mod misc;

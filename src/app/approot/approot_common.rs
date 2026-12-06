@@ -15,7 +15,10 @@ use crate::{
         tx_utils::apply_security_rename,
         AffiliateFilter, Security, Tx,
     },
-    util::rw::{DescribedReader, WriteHandle},
+    util::{
+        date::DateRange,
+        rw::{DescribedReader, WriteHandle},
+    },
 };
 
 pub type Error = String;
@@ -25,6 +28,9 @@ pub struct Options {
     /// Only render securities matching this (unanchored) regex.
     /// Does not affect calculations.
     pub security_render_filter: Option<Regex>,
+    /// Only render rows settling within this (inclusive) range, plus opening
+    /// balances. Does not affect calculations.
+    pub date_render_filter: Option<DateRange>,
     pub render_full_dollar_values: bool,
     pub summary_mode_latest_date: Option<Date>,
     pub split_annual_summary_gains: bool,
@@ -45,6 +51,7 @@ impl Default for Options {
         Self {
             affiliate_render_filter: None,
             security_render_filter: None,
+            date_render_filter: None,
             render_full_dollar_values: false,
             summary_mode_latest_date: None,
             split_annual_summary_gains: false,
