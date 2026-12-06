@@ -23,7 +23,6 @@ pub use crate::app::approot::summary_approot::{
     AppSummaryRenderVariant,
 };
 // Re-exports for wasm
-#[cfg(target_arch = "wasm32")]
 pub use crate::app::approot::summary_approot::{
     run_acb_app_summary_to_render_model, AppSummaryRenderResult,
 };
