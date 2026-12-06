@@ -99,7 +99,11 @@ impl AcbWriter for CsvWriter {
                     format!("Failed to create {:?}: {}", file_path.to_str(), e)
                 })?;
                 let writer = Box::new(fp) as Box<dyn std::io::Write>;
-                print_render_table_to_csv(writer, table_model)
+                print_render_table_to_csv(writer, table_model)?;
+                if crate::log::get_verbose() {
+                    eprintln!("Wrote {}", file_path.display());
+                }
+                Ok(())
             }
             WriteMode::Writer(write_handle) => {
                 let writer = Box::new(write_handle.clone());

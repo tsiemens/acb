@@ -138,12 +138,46 @@ pub struct Args {
     #[arg(long, default_value_t = false)]
     pub total_costs: bool,
 
-    /// Write output as CSV to the specified directory.
-    #[arg(short = 'd', long)]
+    /// Write output as CSV files into the specified directory.
+    /// (--help for the file layout)
+    ///
+    /// If the transactions contain only one affiliate (registered and
+    /// non-registered variants of an affiliate count as one), files are
+    /// written directly into DIR:
+    ///
+    ///   DIR/<SECURITY>.csv          one per security
+    ///   DIR/aggregate-gains.csv
+    ///   DIR/total-costs.csv         only with --total-costs
+    ///   DIR/yearly-max-costs.csv    only with --total-costs
+    ///
+    /// If there are multiple affiliates, files are split into subdirectories:
+    ///
+    ///   DIR/combined/<SECURITY>.csv           all affiliates
+    ///   DIR/combined/aggregate-gains.csv
+    ///   DIR/combined/total-costs.csv          only with --total-costs
+    ///   DIR/combined/yearly-max-costs.csv     only with --total-costs
+    ///   DIR/<affiliate>/<SECURITY>.csv        securities the affiliate has
+    ///   DIR/<affiliate>/aggregate-gains.csv
+    ///
+    /// <affiliate> is the lowercased affiliate name, without the registered
+    /// suffix (e.g. "default", "spouse"). The registered and non-registered
+    /// variants of an affiliate share one directory.
+    ///
+    /// --affiliate only limits which <affiliate>/ directories are written.
+    /// combined/ is still written, and still includes all affiliates.
+    /// --security and the date filters apply to every file.
+    ///
+    /// With --verbose, the path of each written file is printed to stderr.
+    /// Not used with --summarize-before, which always prints to stdout.
+    #[arg(short = 'd', long, value_name = "DIR", verbatim_doc_comment)]
     pub csv_output_dir: Option<String>,
 
-    /// Write output as a zip file of containing CSVs
-    #[arg(short = 'z', long)]
+    /// Write output as a zip file containing CSV files.
+    /// (--help for the file layout)
+    ///
+    /// The paths inside the zip are the same as the paths inside DIR for
+    /// --csv-output-dir (see its --help).
+    #[arg(short = 'z', long, value_name = "ZIP_FILE")]
     pub csv_output_zip: Option<String>,
 
     /// Path to acb-config.json. Defaults to the platform config dir.
