@@ -590,6 +590,58 @@ pub fn render_aggregate_capital_gains(
     }
 }
 
+pub const REGISTERED_ACB_CELL: &str = "N/A (registered)";
+
+/// Renders one row per holding, with its share balance and ACB.
+/// ACB is not tracked for registered affiliates, so is shown as N/A.
+pub fn render_holdings(
+    holdings: &super::holdings::Holdings,
+    as_of: time::Date,
+    render_full_dollar_values: bool,
+) -> RenderTable {
+    let s = String::from;
+    let ph = PrintHelper::new(render_full_dollar_values);
+
+    let rows = holdings
+        .holdings
+        .iter()
+        .map(|h| {
+            let (total_acb, acb_per_share) = match h.status.total_acb {
+                Some(acb) => (
+                    ph.dollar_str(*acb),
+                    ph.opt_dollar_str(h.status.per_share_acb().map(|v| *v)),
+                ),
+                None => (s(REGISTERED_ACB_CELL), s(REGISTERED_ACB_CELL)),
+            };
+            vec![
+                h.security.clone(),
+                h.affiliate.name().to_string(),
+                h.status.share_balance.to_string(),
+                total_acb,
+                acb_per_share,
+                h.last_settlement_date.to_string(),
+            ]
+        })
+        .collect();
+
+    RenderTable {
+        header: vec![
+            s("Security"),
+            s("Affiliate"),
+            s("Shares"),
+            s("Total ACB"),
+            s("ACB/Share"),
+            s("Last Settlement Date"),
+        ],
+        rows,
+        footer: vec![],
+        notes: vec![format!(
+            "Holdings as of the end of {as_of}, by settlement date."
+        )],
+        errors: holdings.errors.clone(),
+    }
+}
+
 pub fn render_total_costs(
     costs: &Costs,
     render_full_dollar_values: bool,

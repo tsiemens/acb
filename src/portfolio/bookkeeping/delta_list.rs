@@ -2,6 +2,7 @@ use std::rc::Rc;
 
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
+use time::Date;
 
 use crate::{
     portfolio::{
@@ -527,6 +528,8 @@ fn delta_for_tx(
 pub struct TxDeltaListError {
     pub partial_deltas: Vec<TxDelta>,
     pub err_msg: String,
+    /// Settlement date of the tx which caused the error, if known.
+    pub err_settlement_date: Option<Date>,
 }
 
 impl TxDeltaListError {
@@ -534,6 +537,7 @@ impl TxDeltaListError {
         TxDeltaListError {
             partial_deltas,
             err_msg,
+            err_settlement_date: None,
         }
     }
 }
@@ -583,7 +587,11 @@ pub fn txs_to_delta_list(txs: &Vec<Tx>) -> DeltaListResult {
         let (delta, m_new_txs) = match delta_for_tx(i, &active_txs, &ptf_statuses) {
             Ok(tup) => tup,
             Err(e) => {
-                return DeltaListResult(Err(TxDeltaListError::new(deltas, e)));
+                return DeltaListResult(Err(TxDeltaListError {
+                    partial_deltas: deltas,
+                    err_msg: e,
+                    err_settlement_date: Some(active_txs[i].settlement_date),
+                }));
             }
         };
 

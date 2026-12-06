@@ -33,6 +33,9 @@ pub struct Options {
     pub date_render_filter: Option<DateRange>,
     pub render_full_dollar_values: bool,
     pub summary_mode_latest_date: Option<Date>,
+    /// If set, render the holdings report as of this date, instead of the
+    /// regular calculation output.
+    pub holdings_as_of: Option<Date>,
     pub split_annual_summary_gains: bool,
     pub render_total_costs: bool,
     pub csv_output_dir: Option<String>,
@@ -54,6 +57,7 @@ impl Default for Options {
             date_render_filter: None,
             render_full_dollar_values: false,
             summary_mode_latest_date: None,
+            holdings_as_of: None,
             split_annual_summary_gains: false,
             render_total_costs: false,
             csv_output_dir: None,

@@ -1,5 +1,7 @@
 mod approot_common;
 mod calc_approot;
+#[cfg(not(target_arch = "wasm32"))]
+mod holdings_approot;
 mod summary_approot;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -50,30 +52,29 @@ pub async fn run_acb_app_to_console(
         )
         .await
     } else {
-        let writer: Box<dyn AcbWriter>;
-        let app_render_mode: AppRenderMode;
+        let use_csv =
+            options.csv_output_dir.is_some() || options.csv_output_zip.is_some();
+        let writer = make_console_writer(&options, &mut err_printer)?;
 
-        if let Some(dir_path) = options.csv_output_dir {
-            match super::outfmt::csv::CsvWriter::new_to_output_dir(&dir_path) {
-                Ok(w) => writer = Box::new(w),
-                Err(e) => {
-                    write_errln!(err_printer, "{e}");
-                    return Err(());
-                }
-            }
-            app_render_mode = AppRenderMode::ByAffiliateIfMultiple;
-        } else if let Some(zip_path) = options.csv_output_zip {
-            let zip_path = std::path::PathBuf::from(zip_path);
-            writer =
-                Box::new(super::outfmt::csv::CsvZipWriter::new_to_file(zip_path));
-            app_render_mode = AppRenderMode::ByAffiliateIfMultiple;
-        } else {
-            // Default to text writer to stdout
-            writer = Box::new(super::outfmt::text::TextWriter::new(
-                WriteHandle::stdout_write_handle(),
-            ));
-            app_render_mode = AppRenderMode::Default;
+        if let Some(as_of) = options.holdings_as_of {
+            return holdings_approot::run_acb_app_holdings_to_writer(
+                writer,
+                as_of,
+                csv_file_readers,
+                &options,
+                config,
+                rate_loader,
+                err_printer,
+            )
+            .await
+            .map(|_| ());
         }
+
+        let app_render_mode = if use_csv {
+            AppRenderMode::ByAffiliateIfMultiple
+        } else {
+            AppRenderMode::Default
+        };
 
         calc_approot::run_acb_app_to_writer(
             writer,
@@ -91,5 +92,32 @@ pub async fn run_acb_app_to_console(
         )
         .await
         .map(|_| ())
+    }
+}
+
+/// Gets the writer for the CSV output dir or zip if set, or else a text writer
+/// to stdout.
+#[cfg(not(target_arch = "wasm32"))]
+fn make_console_writer(
+    options: &Options,
+    err_printer: &mut WriteHandle,
+) -> Result<Box<dyn AcbWriter>, ()> {
+    if let Some(dir_path) = &options.csv_output_dir {
+        match super::outfmt::csv::CsvWriter::new_to_output_dir(dir_path) {
+            Ok(w) => Ok(Box::new(w)),
+            Err(e) => {
+                write_errln!(err_printer, "{e}");
+                Err(())
+            }
+        }
+    } else if let Some(zip_path) = &options.csv_output_zip {
+        let zip_path = std::path::PathBuf::from(zip_path);
+        Ok(Box::new(super::outfmt::csv::CsvZipWriter::new_to_file(
+            zip_path,
+        )))
+    } else {
+        Ok(Box::new(super::outfmt::text::TextWriter::new(
+            WriteHandle::stdout_write_handle(),
+        )))
     }
 }
