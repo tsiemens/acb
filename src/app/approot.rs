@@ -116,8 +116,9 @@ fn make_console_writer(
             zip_path,
         )))
     } else {
-        Ok(Box::new(super::outfmt::text::TextWriter::new(
+        Ok(Box::new(super::outfmt::text::TextWriter::new_with_color(
             WriteHandle::stdout_write_handle(),
+            options.text_color,
         )))
     }
 }

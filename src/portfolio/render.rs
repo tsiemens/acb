@@ -1,9 +1,12 @@
+use std::collections::HashMap;
+
 use rust_decimal::Decimal;
 
 use crate::util::decimal::{dollar_precision_str, is_negative, is_positive};
 
 use super::{
-    bookkeeping::Costs, CumulativeCapitalGains, CurrencyAndExchangeRate, TxDelta,
+    bookkeeping::Costs, CumulativeCapitalGains, CurrencyAndExchangeRate, TxAction,
+    TxDelta,
 };
 
 #[derive(Default)]
@@ -13,6 +16,70 @@ pub struct RenderTable {
     pub footer: Vec<String>,
     pub notes: Vec<String>,
     pub errors: Vec<String>,
+    /// Optional semantic hints about cells, which writers may use for styling
+    /// (e.g. colour in the console). Does not affect the cell text.
+    pub styles: TableStyles,
+}
+
+/// What a cell's value represents, for writers that style their output.
+/// Writers decide how (or whether) to present each kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CellKind {
+    /// A capital gain (positive)
+    Gain,
+    /// A capital loss (negative)
+    Loss,
+    /// A capital loss which was (at least partly) superficial
+    SuperficialLoss,
+    /// The action of a transaction
+    Action(TxAction),
+    /// Secondary information, like memos, or values which are not applicable.
+    Muted,
+}
+
+/// The style hint of a single cell.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CellStyle {
+    /// Applies to the whole cell
+    Whole(CellKind),
+    /// Applies to each line of a multi-line cell. Lines without an entry
+    /// (or with None) are unstyled.
+    PerLine(Vec<Option<CellKind>>),
+}
+
+impl CellStyle {
+    /// The kind for line `line_idx` of the cell.
+    pub fn line_kind(&self, line_idx: usize) -> Option<CellKind> {
+        match self {
+            CellStyle::Whole(k) => Some(*k),
+            CellStyle::PerLine(kinds) => kinds.get(line_idx).copied().flatten(),
+        }
+    }
+}
+
+/// Sparse style hints for a RenderTable. Keys are (row, column) indexes into
+/// RenderTable::rows, and column indexes into RenderTable::footer.
+#[derive(Default, Clone, Debug, PartialEq, Eq)]
+pub struct TableStyles {
+    pub cells: HashMap<(usize, usize), CellStyle>,
+    pub footer: HashMap<usize, CellStyle>,
+}
+
+impl TableStyles {
+    pub fn is_empty(&self) -> bool {
+        self.cells.is_empty() && self.footer.is_empty()
+    }
+}
+
+/// The kind of a gain/loss amount, by its sign. Zero has no kind.
+fn gain_loss_kind(val: Decimal) -> Option<CellKind> {
+    if is_positive(&val) {
+        Some(CellKind::Gain)
+    } else if is_negative(&val) {
+        Some(CellKind::Loss)
+    } else {
+        None
+    }
 }
 
 impl From<super::io::tx_csv::PlainCsvTable> for RenderTable {
@@ -20,9 +87,7 @@ impl From<super::io::tx_csv::PlainCsvTable> for RenderTable {
         RenderTable {
             header: value.header.into_iter().map(String::from).collect(),
             rows: value.rows,
-            footer: Vec::new(),
-            notes: Vec::new(),
-            errors: Vec::new(),
+            ..Default::default()
         }
     }
 }
@@ -226,7 +291,12 @@ pub fn render_tx_table_model(
     .map(|s| s.to_string())
     .collect();
 
+    const TX_COL: usize = 3;
+    const CAP_GAIN_COL: usize = 9;
+    const MEMO_COL: usize = 15;
+
     let mut rows = Vec::<Vec<String>>::new();
+    let mut styles = TableStyles::default();
 
     let mut saw_superficial_loss = false;
     let mut saw_over_applied_sfl = false;
@@ -236,6 +306,8 @@ pub fn render_tx_table_model(
     for d in deltas {
         let mut superficial_loss_asterix = "".to_string();
         let tx = &d.tx;
+        let row_idx = rows.len();
+        let mut cap_gain_kind: Option<CellKind> = None;
 
         match &tx.action_specifics {
             super::TxActionSpecifics::Sell(sell_specs) => {
@@ -336,6 +408,11 @@ pub fn render_tx_table_model(
                             ph.plus_minus_dollar(cap_gain, SignDisplay::OnlyMinus),
                             superficial_loss_asterix
                         ));
+                        cap_gain_kind = if d.is_superficial_loss() {
+                            Some(CellKind::SuperficialLoss)
+                        } else {
+                            gain_loss_kind(cap_gain)
+                        };
                     }
                 }
 
@@ -383,6 +460,7 @@ pub fn render_tx_table_model(
                         "{} (T)",
                         ph.plus_minus_dollar(cap_gain, SignDisplay::OnlyMinus),
                     ));
+                    cap_gain_kind = gain_loss_kind(cap_gain);
                     saw_t_slip_cap_gain = true;
                 }
 
@@ -405,6 +483,7 @@ pub fn render_tx_table_model(
                         "{} (S)",
                         ph.plus_minus_dollar(cap_gain, SignDisplay::OnlyMinus),
                     ));
+                    cap_gain_kind = gain_loss_kind(cap_gain);
                     saw_summary_gain = true;
                 }
                 acb_delta = None;
@@ -484,6 +563,18 @@ pub fn render_tx_table_model(
             tx.affiliate.name().to_string(),
             wrap_str_to_width(tx.memo.as_str(), 32),
         ];
+        styles.cells.insert(
+            (row_idx, TX_COL),
+            CellStyle::Whole(CellKind::Action(tx.action())),
+        );
+        if let Some(kind) = cap_gain_kind {
+            styles.cells.insert((row_idx, CAP_GAIN_COL), CellStyle::Whole(kind));
+        }
+        if !tx.memo.is_empty() {
+            styles
+                .cells
+                .insert((row_idx, MEMO_COL), CellStyle::Whole(CellKind::Muted));
+        }
         rows.push(row);
     } // for d in deltas
 
@@ -491,11 +582,14 @@ pub fn render_tx_table_model(
     let years = gains.capital_gains_year_totals_keys_sorted();
     let mut year_strs = Vec::<String>::new();
     let mut year_val_strs = Vec::<String>::new();
+    // One per line of the values cell: the total, then each year.
+    let mut footer_val_kinds = vec![gain_loss_kind(gains.capital_gains_total)];
     for year in &years {
         year_strs.push(year.to_string());
         let yearly_total = *gains.capital_gains_years_totals.get(&year).unwrap();
         year_val_strs
             .push(ph.plus_minus_dollar(yearly_total, SignDisplay::OnlyMinus));
+        footer_val_kinds.push(gain_loss_kind(yearly_total));
     }
     let mut total_footer_label = s("Total");
     let mut total_footer_vals_str =
@@ -514,7 +608,8 @@ pub fn render_tx_table_model(
     let mut footer = Vec::with_capacity(header.len());
     footer.resize(header.len(), s(""));
     footer[8] = total_footer_label;
-    footer[9] = total_footer_vals_str;
+    footer[CAP_GAIN_COL] = total_footer_vals_str;
+    styles.footer.insert(CAP_GAIN_COL, CellStyle::PerLine(footer_val_kinds));
 
     // Notes
     let mut notes = Vec::<String>::new();
@@ -543,6 +638,7 @@ pub fn render_tx_table_model(
         footer: footer,
         notes: notes,
         errors: Vec::new(),
+        styles,
     }
 }
 
@@ -565,17 +661,25 @@ pub fn render_aggregate_capital_gains(
     let ph = PrintHelper::new(render_full_dollar_values);
 
     let mut rows = Vec::<Vec<String>>::new();
+    let mut styles = TableStyles::default();
+    let mut add_gain_style = |row_idx: usize, val: Decimal| {
+        if let Some(kind) = gain_loss_kind(val) {
+            styles.cells.insert((row_idx, 1), CellStyle::Whole(kind));
+        }
+    };
 
     let years = gains.capital_gains_year_totals_keys_sorted();
     for year in years {
         let yearly_total = gains.capital_gains_years_totals[&year];
 
+        add_gain_style(rows.len(), yearly_total);
         rows.push(vec![
             year.to_string(),
             ph.plus_minus_dollar(yearly_total, SignDisplay::OnlyMinus),
         ]);
     }
 
+    add_gain_style(rows.len(), gains.capital_gains_total);
     rows.push(vec![
         s(total_row_label),
         ph.plus_minus_dollar(gains.capital_gains_total, SignDisplay::OnlyMinus),
@@ -587,6 +691,7 @@ pub fn render_aggregate_capital_gains(
         footer: vec![],
         notes: vec![],
         errors: vec![],
+        styles,
     }
 }
 
@@ -602,16 +707,26 @@ pub fn render_holdings(
     let s = String::from;
     let ph = PrintHelper::new(render_full_dollar_values);
 
+    let mut styles = TableStyles::default();
     let rows = holdings
         .holdings
         .iter()
-        .map(|h| {
+        .enumerate()
+        .map(|(row_idx, h)| {
             let (total_acb, acb_per_share) = match h.status.total_acb {
                 Some(acb) => (
                     ph.dollar_str(*acb),
                     ph.opt_dollar_str(h.status.per_share_acb().map(|v| *v)),
                 ),
-                None => (s(REGISTERED_ACB_CELL), s(REGISTERED_ACB_CELL)),
+                None => {
+                    for col in [3, 4] {
+                        styles.cells.insert(
+                            (row_idx, col),
+                            CellStyle::Whole(CellKind::Muted),
+                        );
+                    }
+                    (s(REGISTERED_ACB_CELL), s(REGISTERED_ACB_CELL))
+                }
             };
             vec![
                 h.security.clone(),
@@ -639,6 +754,7 @@ pub fn render_holdings(
             "Holdings as of the end of {as_of}, by settlement date."
         )],
         errors: holdings.errors.clone(),
+        styles,
     }
 }
 
@@ -684,6 +800,7 @@ pub fn render_total_costs(
         footer: vec![],
         notes: costs.ignored_deltas.clone(),
         errors: vec![],
+        styles: TableStyles::default(),
     };
 
     // Yearly table:
@@ -721,6 +838,7 @@ pub fn render_total_costs(
         footer: vec![],
         notes: costs.ignored_deltas.clone(),
         errors: vec![],
+        styles: TableStyles::default(),
     };
 
     CostsTables {
@@ -804,6 +922,63 @@ mod tests {
         assert_eq!(row1[col("Cap. Gain")], "$3.00 (S)");
 
         assert!(table.notes.iter().any(|n| n.contains("(S) = Capital gain/loss carried forward")));
+    }
+
+    #[test]
+    #[rustfmt::skip]
+    fn test_render_tx_table_styles() {
+        use crate::gezdec as gez;
+        use crate::portfolio::{
+            bookkeeping::txs_to_delta_list, calc_security_cumulative_capital_gains,
+            testlib::TTx, TxAction as A,
+        };
+        use super::{CellKind as K, CellStyle};
+
+        let txs = vec![
+            TTx{t_day: 0, act: A::Buy, shares: gez!(10), price: gez!(10),
+                memo: "first".to_string(), ..Default::default()}.x(),
+            // Gain
+            TTx{t_day: 1, act: A::Sell, shares: gez!(2), price: gez!(12),
+                ..Default::default()}.x(),
+            // Loss
+            TTx{t_day: 50, act: A::Sell, shares: gez!(2), price: gez!(5),
+                ..Default::default()}.x(),
+            // Superficial loss (re-bought within 30 days, shares still held)
+            TTx{t_day: 100, act: A::Sell, shares: gez!(2), price: gez!(5),
+                ..Default::default()}.x(),
+            TTx{t_day: 101, act: A::Buy, shares: gez!(1), price: gez!(5),
+                ..Default::default()}.x(),
+        ];
+        let deltas = txs_to_delta_list(&txs).unwrap_full_deltas();
+        let gains = calc_security_cumulative_capital_gains(&deltas);
+        let table = super::render_tx_table_model(&deltas, &gains, false);
+
+        let col = |name: &str| table.header.iter().position(|h| h == name).unwrap();
+        let style = |row: usize, name: &str| table.styles.cells.get(&(row, col(name))).cloned();
+        let tx_rows: Vec<&str> = table.rows.iter().map(|r| r[col("TX")].as_str()).collect();
+        let sell_rows: Vec<usize> = tx_rows.iter().enumerate()
+            .filter(|(_, t)| **t == "Sell").map(|(i, _)| i).collect();
+        assert_eq!(sell_rows.len(), 3);
+
+        assert_eq!(style(0, "TX"), Some(CellStyle::Whole(K::Action(A::Buy))));
+        assert_eq!(style(0, "Memo"), Some(CellStyle::Whole(K::Muted)));
+        assert_eq!(style(0, "Cap. Gain"), None);
+        assert_eq!(style(sell_rows[0], "TX"), Some(CellStyle::Whole(K::Action(A::Sell))));
+        assert_eq!(style(sell_rows[0], "Memo"), None);
+        assert_eq!(style(sell_rows[0], "Cap. Gain"), Some(CellStyle::Whole(K::Gain)));
+        assert_eq!(style(sell_rows[1], "Cap. Gain"), Some(CellStyle::Whole(K::Loss)));
+        assert_eq!(style(sell_rows[2], "Cap. Gain"),
+                   Some(CellStyle::Whole(K::SuperficialLoss)));
+
+        // Footer: total, then each year
+        let footer_style = table.styles.footer.get(&col("Cap. Gain")).unwrap();
+        let n_footer_lines = table.footer[col("Cap. Gain")].lines().count();
+        assert!(n_footer_lines >= 2);
+        for i in 0..n_footer_lines {
+            let line = table.footer[col("Cap. Gain")].lines().nth(i).unwrap();
+            let exp = if line.starts_with('-') { Some(K::Loss) } else { Some(K::Gain) };
+            assert_eq!(footer_style.line_kind(i), exp, "line {i}: {line}");
+        }
     }
 
     #[test]

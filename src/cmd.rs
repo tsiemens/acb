@@ -1,7 +1,7 @@
 use std::io::Write;
 use std::{path::PathBuf, process::ExitCode};
 
-use clap::Parser;
+use clap::{CommandFactory, FromArgMatches, Parser, ValueEnum};
 use time::Date;
 
 use crate::app::run_acb_app_to_console;
@@ -207,6 +207,14 @@ pub struct Args {
     #[arg(short = 'z', long, value_name = "ZIP_FILE")]
     pub csv_output_zip: Option<String>,
 
+    /// When to colour the output tables.
+    ///
+    /// "auto" colours only when stdout is a terminal, and respects the
+    /// NO_COLOR, CLICOLOR and CLICOLOR_FORCE environment variables.
+    /// CSV output (-d/-z, --summarize-before) is never coloured.
+    #[arg(long, value_enum, value_name = "WHEN", default_value_t = ColorWhen::Auto)]
+    pub color: ColorWhen,
+
     /// Path to acb-config.json. Defaults to the platform config dir.
     ///
     ///   Linux:   ~/.config/acb/acb-config.json
@@ -214,6 +222,69 @@ pub struct Args {
     ///   Windows: %APPDATA%\acb\acb-config.json
     #[arg(long, verbatim_doc_comment)]
     pub config: Option<PathBuf>,
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColorWhen {
+    Auto,
+    Always,
+    Never,
+}
+
+/// Whether text written to stdout should be coloured.
+fn stdout_color_enabled(when: ColorWhen) -> bool {
+    match when {
+        ColorWhen::Always => true,
+        ColorWhen::Never => false,
+        ColorWhen::Auto => {
+            // Handles TTY detection, NO_COLOR, CLICOLOR(_FORCE) and TERM=dumb.
+            anstream::AutoStream::choice(&std::io::stdout())
+                != anstream::ColorChoice::Never
+        }
+    }
+}
+
+/// Finds the value of --color in the raw command line args, before clap
+/// parses them. This is needed so that --help and usage errors (which clap
+/// prints during parsing) respect it too.
+/// Invalid values are ignored here, and are reported by clap when parsing.
+fn color_when_from_raw_args<S: AsRef<std::ffi::OsStr>>(
+    raw_args: &[S],
+) -> Option<ColorWhen> {
+    let mut when = None;
+    let mut iter = raw_args.iter().skip(1).map(|a| a.as_ref().to_str());
+    while let Some(arg) = iter.next() {
+        let value = match arg {
+            Some("--") => break,
+            Some("--color") => iter.next().flatten(),
+            Some(a) => a.strip_prefix("--color="),
+            None => None,
+        };
+        if let Some(v) = value {
+            when = ColorWhen::from_str(v, false).ok().or(when);
+        }
+    }
+    when
+}
+
+/// Parses the command line args, with clap's own output (--help, errors)
+/// coloured according to --color.
+fn parse_args() -> Args {
+    let raw_args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    let clap_color = match color_when_from_raw_args(&raw_args) {
+        Some(ColorWhen::Always) => clap::ColorChoice::Always,
+        Some(ColorWhen::Never) => clap::ColorChoice::Never,
+        Some(ColorWhen::Auto) | None => clap::ColorChoice::Auto,
+    };
+    let mut cmd = Args::command().color(clap_color);
+    let parsed = cmd
+        .try_get_matches_from_mut(raw_args)
+        .and_then(|mut m| Args::from_arg_matches_mut(&mut m));
+    match parsed {
+        Ok(args) => args,
+        // format() applies the command's colour settings to the error.
+        Err(e) => e.format(&mut cmd).exit(),
+    }
 }
 
 fn parse_date_arg(s: &str) -> Result<Date, String> {
@@ -280,7 +351,7 @@ fn get_date_render_filter(args: &Args) -> Result<Option<DateRange>, String> {
 pub fn command_main() -> Result<(), ExitCode> {
     crate::tracing::setup_tracing();
 
-    let args = Args::parse();
+    let args = parse_args();
 
     if args.verbose {
         crate::log::set_verbose(true);
@@ -331,6 +402,7 @@ pub fn command_main() -> Result<(), ExitCode> {
         csv_output_dir: args.csv_output_dir,
         csv_output_zip: args.csv_output_zip,
         csv_parse_options: csv_parse_options,
+        text_color: stdout_color_enabled(args.color),
     };
 
     if let Some(sum_before_date_str) = args.summarize_before {
@@ -384,7 +456,7 @@ pub fn command_main() -> Result<(), ExitCode> {
 
 #[cfg(test)]
 mod tests {
-    use super::csv_readers_from_args;
+    use super::{color_when_from_raw_args, csv_readers_from_args, ColorWhen};
     use crate::util::rw::DescribedReader;
 
     fn args(a: &[&str]) -> Vec<String> {
@@ -426,5 +498,28 @@ mod tests {
         })
         .unwrap_err();
         assert_eq!(err, "Failed to read <stdin>: boom");
+    }
+
+    #[test]
+    fn test_color_when_from_raw_args() {
+        let f = |a: &[&str]| color_when_from_raw_args(&args(a));
+        assert_eq!(f(&["acb", "x.csv"]), None);
+        assert_eq!(
+            f(&["acb", "--color", "never", "--help"]),
+            Some(ColorWhen::Never)
+        );
+        assert_eq!(
+            f(&["acb", "--help", "--color=always"]),
+            Some(ColorWhen::Always)
+        );
+        assert_eq!(
+            f(&["acb", "--color=never", "--color", "auto"]),
+            Some(ColorWhen::Auto)
+        );
+        // Invalid values are left for clap to report
+        assert_eq!(f(&["acb", "--color", "bogus"]), None);
+        assert_eq!(f(&["acb", "--color"]), None);
+        // After "--", args are positional
+        assert_eq!(f(&["acb", "--", "--color=always"]), None);
     }
 }

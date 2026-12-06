@@ -1,22 +1,88 @@
 use std::io::Write;
 
+use clap::builder::styling::{AnsiColor, Effects, Style};
 use tabled::settings::{
     object::{Cell, Columns, Rows},
     style::On,
     Alignment, Border,
 };
 
-use crate::{portfolio::render::RenderTable, util::rw::WriteHandle};
+use crate::{
+    portfolio::{
+        render::{CellKind, CellStyle, RenderTable},
+        TxAction,
+    },
+    util::rw::WriteHandle,
+};
 
 use super::model::AcbWriter;
 
 pub struct TextWriter {
     w: WriteHandle,
+    /// Whether to add ANSI colour/style escape codes to the output.
+    color: bool,
 }
 
 impl TextWriter {
+    /// Creates a writer for plain (uncoloured) text.
     pub fn new(w: WriteHandle) -> TextWriter {
-        TextWriter { w: w }
+        TextWriter { w: w, color: false }
+    }
+
+    /// Creates a writer which adds ANSI colours if `color` is true.
+    /// The caller is responsible for deciding if colour is appropriate
+    /// (e.g. that the output is a terminal).
+    pub fn new_with_color(w: WriteHandle, color: bool) -> TextWriter {
+        TextWriter { w: w, color }
+    }
+}
+
+fn action_style(action: TxAction) -> Style {
+    match action {
+        TxAction::Buy => AnsiColor::Blue.on_default(),
+        TxAction::Sell => AnsiColor::Magenta.on_default(),
+        TxAction::Roc | TxAction::RiCGDist | TxAction::RiDiv | TxAction::CGDiv => {
+            AnsiColor::Cyan.on_default()
+        }
+        TxAction::Split | TxAction::Sfla => AnsiColor::Yellow.on_default(),
+        TxAction::SummaryGain | TxAction::Balance => {
+            Style::new().effects(Effects::DIMMED)
+        }
+    }
+}
+
+fn cell_kind_style(kind: CellKind) -> Style {
+    match kind {
+        CellKind::Gain => AnsiColor::Green.on_default(),
+        CellKind::Loss => AnsiColor::Red.on_default(),
+        CellKind::SuperficialLoss => {
+            AnsiColor::Yellow.on_default().effects(Effects::BOLD)
+        }
+        CellKind::Action(action) => action_style(action),
+        CellKind::Muted => Style::new().effects(Effects::DIMMED),
+    }
+}
+
+/// Wraps each (non-empty) line of s in the escape codes of `style`.
+/// Lines are styled individually, so that table borders and padding between
+/// the lines of a multi-line cell are not affected.
+fn paint_lines(s: &str, line_style: impl Fn(usize) -> Option<Style>) -> String {
+    s.split('\n')
+        .enumerate()
+        .map(|(i, line)| match line_style(i) {
+            Some(style) if !line.is_empty() => {
+                format!("{}{line}{}", style.render(), style.render_reset())
+            }
+            _ => line.to_string(),
+        })
+        .collect::<Vec<String>>()
+        .join("\n")
+}
+
+fn paint_cell(s: &str, style: Option<&CellStyle>) -> String {
+    match style {
+        Some(style) => paint_lines(s, |i| style.line_kind(i).map(cell_kind_style)),
+        None => s.to_string(),
     }
 }
 
@@ -83,8 +149,15 @@ impl AcbWriter for TextWriter {
     ) -> Result<(), super::model::Error> {
         let map_write_err = |e| format!("{e}");
 
+        let error_style = AnsiColor::Red.on_default().effects(Effects::BOLD);
         for err in &table_model.errors {
-            writeln!(self.w, "[!] {}", err).map_err(map_write_err)?;
+            let err_line = format!("[!] {}", err);
+            let err_line = if self.color {
+                paint_lines(&err_line, |_| Some(error_style))
+            } else {
+                err_line
+            };
+            writeln!(self.w, "{}", err_line).map_err(map_write_err)?;
         }
         if table_model.errors.len() > 0 {
             writeln!(self.w, "Printing parsed information state:")
@@ -94,24 +167,49 @@ impl AcbWriter for TextWriter {
         writeln!(self.w, "{}", table_title).map_err(map_write_err)?;
 
         let n_cols = table_model.header.len();
+        let color = self.color;
+        let styles = &table_model.styles;
+        let header_style = Style::new().effects(Effects::BOLD);
+
         let mut table_bldr = tabled::builder::Builder::default();
         table_bldr.push_record(
             table_model
                 .header
                 .iter()
-                .map(|h| h.to_uppercase())
+                .map(|h| {
+                    let h = h.to_uppercase();
+                    if color {
+                        paint_lines(&h, |_| Some(header_style))
+                    } else {
+                        h
+                    }
+                })
                 .collect::<Vec<String>>(),
         );
         let n_rows = table_model.rows.len();
-        for row in &table_model.rows {
-            table_bldr.push_record(row);
+        for (row_idx, row) in table_model.rows.iter().enumerate() {
+            if color {
+                table_bldr.push_record(row.iter().enumerate().map(|(col, cell)| {
+                    paint_cell(cell, styles.cells.get(&(row_idx, col)))
+                }));
+            } else {
+                table_bldr.push_record(row);
+            }
         }
 
         let footer_sep_row: Option<usize> = if table_model.footer.len() > 0 {
             let mut split_line = Vec::with_capacity(table_model.footer.len());
             split_line.resize_with(table_model.footer.len(), || String::new());
             table_bldr.push_record(split_line);
-            table_bldr.push_record(table_model.footer.clone());
+            if color {
+                table_bldr.push_record(
+                    table_model.footer.iter().enumerate().map(|(col, cell)| {
+                        paint_cell(cell, styles.footer.get(&col))
+                    }),
+                );
+            } else {
+                table_bldr.push_record(table_model.footer.clone());
+            }
 
             // footer row separator index
             Some(1 + n_rows)
@@ -222,5 +320,80 @@ impl AcbWriter for TextWriter {
 
         writeln!(self.w, "").map_err(map_write_err)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use crate::{
+        app::outfmt::model::AcbWriter,
+        portfolio::render::{CellKind, CellStyle, RenderTable, TableStyles},
+        util::rw::WriteHandle,
+    };
+
+    use super::TextWriter;
+
+    fn strip_ansi(s: &str) -> String {
+        regex::Regex::new("\x1b\\[[0-9;]*m").unwrap().replace_all(s, "").to_string()
+    }
+
+    fn sample_table() -> RenderTable {
+        let svec = |v: &[&str]| v.iter().map(|s| s.to_string()).collect();
+        RenderTable {
+            header: svec(&["Name", "Gain", "Memo"]),
+            rows: vec![
+                svec(&["a", "$1.00", "some memo"]),
+                svec(&["bbbbbb", "-$20.00 *\n(SfL -$20.00; 1/1)", ""]),
+            ],
+            footer: svec(&["Total\n2020\n2021", "-$19.00\n$1.00\n-$20.00", ""]),
+            notes: svec(&["a note"]),
+            errors: svec(&["an error"]),
+            styles: TableStyles {
+                cells: HashMap::from([
+                    ((0, 1), CellStyle::Whole(CellKind::Gain)),
+                    ((0, 2), CellStyle::Whole(CellKind::Muted)),
+                    ((1, 1), CellStyle::Whole(CellKind::SuperficialLoss)),
+                ]),
+                footer: HashMap::from([(
+                    1,
+                    CellStyle::PerLine(vec![
+                        Some(CellKind::Loss),
+                        None,
+                        Some(CellKind::Loss),
+                    ]),
+                )]),
+            },
+        }
+    }
+
+    fn render(color: bool) -> String {
+        let (wh, buff) = WriteHandle::string_buff_write_handle();
+        let mut w = TextWriter::new_with_color(wh, color);
+        w.print_render_table("Title", "", &sample_table()).unwrap();
+        let out = buff.borrow_mut().export_string();
+        out
+    }
+
+    #[test]
+    fn test_color_output() {
+        let plain = render(false);
+        assert!(!plain.contains('\x1b'));
+
+        let colored = render(true);
+        assert!(colored.contains('\x1b'));
+        // Escape codes must not affect layout
+        assert_eq!(strip_ansi(&colored), plain);
+
+        // Green gain, red loss lines, bold yellow superficial loss lines
+        assert!(colored.contains("\x1b[32m$1.00\x1b[0m"));
+        assert!(colored.contains("\x1b[31m-$19.00\x1b[0m"));
+        assert!(colored.contains("\x1b[31m-$20.00\x1b[0m"));
+        assert!(colored.contains("\x1b[33m(SfL -$20.00; 1/1)\x1b[0m"));
+        // Each line of the multi-line cell is styled individually.
+        assert!(colored.contains("\x1b[33m-$20.00 *\x1b[0m"));
+        assert!(colored.contains("\x1b[2msome memo\x1b[0m"));
+        assert!(colored.contains("\x1b[31m[!] an error\x1b[0m"));
     }
 }
