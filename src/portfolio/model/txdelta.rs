@@ -46,6 +46,10 @@ pub struct TxDelta {
     pub post_status: Rc<PortfolioSecurityStatus>,
     pub capital_gain: Option<Decimal>,
     pub sfl: Option<DeltaSflInfo>,
+    /// True for synthetic deltas which exist only for display, and do not
+    /// correspond to a real tx (e.g. date-filter opening balances).
+    /// These must not be included in any sums.
+    pub display_only: bool,
 }
 
 impl TxDelta {

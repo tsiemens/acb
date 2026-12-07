@@ -10,7 +10,7 @@ use crate::{
     },
     fx::io::RateLoader,
     portfolio::{
-        holdings::get_holdings_as_of,
+        holdings::{get_holdings_as_of, Holdings},
         render::{render_holdings, RenderTable},
     },
     util::rw::{DescribedReader, WriteHandle},
@@ -19,18 +19,18 @@ use crate::{
 
 pub const HOLDINGS_CSV_NAME: &str = "holdings.csv";
 
-/// Renders the holdings (open positions) as of the end of `as_of`.
+/// Computes the holdings (open positions) as of the end of `as_of`.
 ///
 /// Respects the security and affiliate render filters. Like other render
 /// filters, these do not affect calculations.
-pub async fn run_acb_app_holdings_to_render_model(
+pub async fn run_acb_app_to_holdings_model(
     as_of: Date,
     csv_file_readers: Vec<DescribedReader>,
     options: &Options,
     config: Option<&AcbConfig>,
     rate_loader: &mut RateLoader,
     err_printer: WriteHandle,
-) -> Result<RenderTable, Error> {
+) -> Result<Holdings, Error> {
     let mut deltas_results_by_sec = approot_common::run_acb_app_to_delta_models(
         csv_file_readers,
         &options.csv_parse_options,
@@ -48,6 +48,28 @@ pub async fn run_acb_app_holdings_to_render_model(
     if let Some(af_filter) = &options.affiliate_render_filter {
         holdings.holdings.retain(|h| af_filter.matches(&h.affiliate));
     }
+    Ok(holdings)
+}
+
+/// Renders the holdings (open positions) as of the end of `as_of`.
+/// See run_acb_app_to_holdings_model.
+pub async fn run_acb_app_holdings_to_render_model(
+    as_of: Date,
+    csv_file_readers: Vec<DescribedReader>,
+    options: &Options,
+    config: Option<&AcbConfig>,
+    rate_loader: &mut RateLoader,
+    err_printer: WriteHandle,
+) -> Result<RenderTable, Error> {
+    let holdings = run_acb_app_to_holdings_model(
+        as_of,
+        csv_file_readers,
+        options,
+        config,
+        rate_loader,
+        err_printer,
+    )
+    .await?;
 
     Ok(render_holdings(
         &holdings,

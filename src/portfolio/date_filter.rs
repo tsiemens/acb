@@ -65,6 +65,7 @@ fn make_opening_balance_delta(
         post_status: Rc::new(post_status),
         capital_gain: None,
         sfl: None,
+        display_only: true,
     }
 }
 
@@ -222,6 +223,8 @@ mod tests {
         assert_eq!(*filtered[0].post_status.all_affiliate_share_balance, dec!(17));
         assert_eq!(*filtered[1].post_status.all_affiliate_share_balance, dec!(17));
         assert_eq!(filtered[0].tx.memo, OPENING_BALANCE_MEMO);
+        assert!(filtered[0].display_only && filtered[1].display_only);
+        assert!(filtered[2..].iter().all(|d| !d.display_only));
         assert_eq!(filtered[0].capital_gain, None);
         // Real deltas are untouched
         assert_eq!(filtered[2].capital_gain, deltas[4].capital_gain);
@@ -230,13 +233,13 @@ mod tests {
         let range = DateRange::new(Date::MIN, settle(3));
         let filtered = filter_deltas_to_date_range(&deltas, &range);
         assert_eq!(filtered.len(), 4);
-        assert!(filtered.iter().all(|d| d.tx.memo != OPENING_BALANCE_MEMO));
+        assert!(filtered.iter().all(|d| !d.display_only));
 
         // Range with no deltas, but an open position
         let range = DateRange::new(date(2030, Month::January, 1), Date::MAX);
         let filtered = filter_deltas_to_date_range(&deltas, &range);
         assert_eq!(filtered.len(), 2);
-        assert!(filtered.iter().all(|d| d.tx.memo == OPENING_BALANCE_MEMO));
+        assert!(filtered.iter().all(|d| d.display_only));
 
         // Range entirely before any deltas
         let range = DateRange::new(date(2000, Month::January, 1),

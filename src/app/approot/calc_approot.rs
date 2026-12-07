@@ -52,12 +52,12 @@ pub struct AppRenderResult {
     pub costs_tables: Option<CostsTables>,
 }
 
-struct AllCumulativeCapitalGains {
+pub(crate) struct AllCumulativeCapitalGains {
     pub security_gains: HashMap<Security, CumulativeCapitalGains>,
     pub aggregate_gains: CumulativeCapitalGains,
 }
 
-fn get_cumulative_capital_gains(
+pub(crate) fn get_cumulative_capital_gains(
     deltas_by_sec: &HashMap<Security, DeltaListResult>,
 ) -> AllCumulativeCapitalGains {
     let mut security_gains = HashMap::<Security, CumulativeCapitalGains>::new();
@@ -74,7 +74,7 @@ fn get_cumulative_capital_gains(
     }
 }
 
-fn filter_deltas_by_affiliate(
+pub(crate) fn filter_deltas_by_affiliate(
     deltas_by_sec: &HashMap<Security, DeltaListResult>,
     affiliate_filter: &AffiliateFilter,
 ) -> HashMap<Security, DeltaListResult> {
@@ -151,13 +151,7 @@ fn extract_deltas_and_render(
         sec_render_tables.insert(sec.clone(), table_model);
     }
 
-    // When earlier rows are filtered out, the total is no longer since inception.
-    let total_label = match date_render_filter {
-        Some(range) if date_range_has_start(range) => {
-            format!("Total since {}", range.start)
-        }
-        _ => "Since inception".to_string(),
-    };
+    let total_label = gains_total_label(date_render_filter);
     let cumulative_gains_table = render_aggregate_capital_gains(
         &gains.aggregate_gains,
         &total_label,
@@ -189,6 +183,66 @@ fn compute_costs_tables(
     }
 }
 
+/// The label for the "total" of capital gains, which depends on whether
+/// earlier rows are filtered out (in which case the total is no longer since
+/// inception).
+pub(crate) fn gains_total_label(date_render_filter: Option<&DateRange>) -> String {
+    match date_render_filter {
+        Some(range) if date_range_has_start(range) => {
+            format!("Total since {}", range.start)
+        }
+        _ => "Since inception".to_string(),
+    }
+}
+
+/// The "compute + filter" stage of the calc mode.
+///
+/// Computes the delta lists for all securities, then applies the security and
+/// date render filters (the latter adds display-only opening balance deltas).
+/// The affiliate render filter is not applied, since how it is applied
+/// depends on the AppRenderMode (see apply_affiliate_render_filter).
+///
+/// Filtering is applied only after all calculations are complete, so that
+/// it only affects what gets rendered (including aggregate gains and costs).
+pub async fn run_acb_app_to_filtered_delta_models(
+    csv_file_readers: Vec<DescribedReader>,
+    csv_parse_options: &TxCsvParseOptions,
+    config: Option<&AcbConfig>,
+    security_render_filter: Option<&Regex>,
+    date_render_filter: Option<&DateRange>,
+    rate_loader: &mut RateLoader,
+    err_printer: WriteHandle,
+) -> Result<HashMap<Security, DeltaListResult>, Error> {
+    let mut deltas_results_by_sec = approot_common::run_acb_app_to_delta_models(
+        csv_file_readers,
+        csv_parse_options,
+        config,
+        rate_loader,
+        err_printer,
+    )
+    .await?;
+
+    if let Some(sec_filter) = security_render_filter {
+        deltas_results_by_sec.retain(|sec, _| sec_filter.is_match(sec));
+    }
+    if let Some(range) = date_render_filter {
+        deltas_results_by_sec =
+            filter_delta_results_to_date_range(deltas_results_by_sec, range);
+    }
+    Ok(deltas_results_by_sec)
+}
+
+/// Applies the affiliate render filter as done for AppRenderMode::Default.
+pub(crate) fn apply_affiliate_render_filter(
+    deltas_results_by_sec: HashMap<Security, DeltaListResult>,
+    affiliate_render_filter: Option<&AffiliateFilter>,
+) -> HashMap<Security, DeltaListResult> {
+    match affiliate_render_filter {
+        None => deltas_results_by_sec,
+        Some(filter) => filter_deltas_by_affiliate(&deltas_results_by_sec, filter),
+    }
+}
+
 /// Runs the entire ACB app in the "calc"/default mode (processing TXs and
 /// generating and rendering a delta list plus some aggregations).
 /// This is output as a generic render model, so that it can be fed
@@ -206,33 +260,43 @@ pub async fn run_acb_app_to_render_model(
     rate_loader: &mut RateLoader,
     err_printer: WriteHandle,
 ) -> Result<AppRenderResult, Error> {
-    let mut deltas_results_by_sec = approot_common::run_acb_app_to_delta_models(
+    let deltas_results_by_sec = run_acb_app_to_filtered_delta_models(
         csv_file_readers,
         csv_parse_options,
         config,
+        security_render_filter,
+        date_render_filter,
         rate_loader,
         err_printer,
     )
     .await?;
 
-    // Filtering is applied only after all calculations are complete, so that
-    // it only affects what gets rendered (including aggregate gains and costs).
-    if let Some(sec_filter) = security_render_filter {
-        deltas_results_by_sec.retain(|sec, _| sec_filter.is_match(sec));
-    }
-    if let Some(range) = date_render_filter {
-        deltas_results_by_sec =
-            filter_delta_results_to_date_range(deltas_results_by_sec, range);
-    }
+    Ok(render_filtered_delta_models(
+        deltas_results_by_sec,
+        affiliate_render_filter.as_ref(),
+        render_full_dollar_values,
+        render_total_costs,
+        app_render_mode,
+        date_render_filter,
+    ))
+}
 
+/// The render stage of the calc mode. Takes the output of
+/// run_acb_app_to_filtered_delta_models.
+pub fn render_filtered_delta_models(
+    deltas_results_by_sec: HashMap<Security, DeltaListResult>,
+    affiliate_render_filter: Option<&AffiliateFilter>,
+    render_full_dollar_values: bool,
+    render_total_costs: bool,
+    app_render_mode: AppRenderMode,
+    date_render_filter: Option<&DateRange>,
+) -> AppRenderResult {
     match app_render_mode {
         AppRenderMode::Default => {
-            let filtered = match affiliate_render_filter {
-                None => deltas_results_by_sec,
-                Some(ref filter) => {
-                    filter_deltas_by_affiliate(&deltas_results_by_sec, filter)
-                }
-            };
+            let filtered = apply_affiliate_render_filter(
+                deltas_results_by_sec,
+                affiliate_render_filter,
+            );
             let (variant, all_deltas) = extract_deltas_and_render(
                 &filtered,
                 render_full_dollar_values,
@@ -243,10 +307,10 @@ pub async fn run_acb_app_to_render_model(
                 render_total_costs,
                 render_full_dollar_values,
             );
-            Ok(AppRenderResult {
+            AppRenderResult {
                 output: CalcRenderOutput::Default(variant),
                 costs_tables,
-            })
+            }
         }
         AppRenderMode::ByAffiliateIfMultiple => {
             let af_names_normlzd =
@@ -263,10 +327,10 @@ pub async fn run_acb_app_to_render_model(
                     render_total_costs,
                     render_full_dollar_values,
                 );
-                Ok(AppRenderResult {
+                AppRenderResult {
                     output: CalcRenderOutput::Default(variant),
                     costs_tables,
-                })
+                }
             } else {
                 // Multiple affiliates: render unfiltered + per-affiliate
                 let (unfiltered_variant, all_deltas) = extract_deltas_and_render(
@@ -282,7 +346,7 @@ pub async fn run_acb_app_to_render_model(
 
                 let mut by_affiliate = HashMap::new();
                 for af_name in af_names_normlzd {
-                    if let Some(rfilter) = &affiliate_render_filter {
+                    if let Some(rfilter) = affiliate_render_filter {
                         if !rfilter
                             .matches(&Affiliate::from_base_name(&af_name, false))
                         {
@@ -301,7 +365,7 @@ pub async fn run_acb_app_to_render_model(
                     by_affiliate.insert(af_name, variant);
                 }
 
-                Ok(AppRenderResult {
+                AppRenderResult {
                     output: CalcRenderOutput::ByAffiliate(
                         ByAffiliateCalcRenderVariants {
                             unfiltered: unfiltered_variant,
@@ -309,7 +373,7 @@ pub async fn run_acb_app_to_render_model(
                         },
                     ),
                     costs_tables,
-                })
+                }
             }
         }
     }
