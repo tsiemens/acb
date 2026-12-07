@@ -63,11 +63,17 @@ impl CellStyle {
 pub struct TableStyles {
     pub cells: HashMap<(usize, usize), CellStyle>,
     pub footer: HashMap<usize, CellStyle>,
+    /// Preferred max width of (body) cells in a column, for writers which wrap
+    /// long text (e.g. console tables). Cell text itself is never pre-wrapped,
+    /// so that machine-readable output gets the original value.
+    pub column_wrap_widths: HashMap<usize, usize>,
 }
 
 impl TableStyles {
     pub fn is_empty(&self) -> bool {
-        self.cells.is_empty() && self.footer.is_empty()
+        self.cells.is_empty()
+            && self.footer.is_empty()
+            && self.column_wrap_widths.is_empty()
     }
 }
 
@@ -224,43 +230,6 @@ impl PrintHelper {
     }
 }
 
-/// For any string s, splits it so that it will fit into a column
-/// of width `max_width`.
-/// Newlines are respected. Only breaks across words, so if there
-/// are any words longer than max_width, they will force the
-/// line-width to exceed the max.
-fn wrap_str_to_width(s: &str, max_width: usize) -> String {
-    let mut new_lines = Vec::<String>::new();
-    for line in s.split("\n") {
-        if line.len() > max_width {
-            let mut new_line = String::new();
-            let words = line.split(" ");
-            for word in words {
-                if new_line.is_empty() {
-                    new_line += word;
-                } else {
-                    if (new_line.len() + 1 + word.len()) > max_width {
-                        // We need to wrap here.
-                        new_lines.push(new_line);
-                        new_line = word.to_string();
-                    } else {
-                        new_line += " ";
-                        new_line += word;
-                    }
-                }
-            }
-
-            if !new_line.is_empty() {
-                new_lines.push(new_line);
-            }
-        } else {
-            new_lines.push(line.to_string());
-        }
-    }
-
-    new_lines.join("\n")
-}
-
 pub fn render_tx_table_model(
     deltas: &Vec<TxDelta>,
     gains: &CumulativeCapitalGains,
@@ -294,9 +263,11 @@ pub fn render_tx_table_model(
     const TX_COL: usize = 3;
     const CAP_GAIN_COL: usize = 9;
     const MEMO_COL: usize = 15;
+    const MEMO_WRAP_WIDTH: usize = 32;
 
     let mut rows = Vec::<Vec<String>>::new();
     let mut styles = TableStyles::default();
+    styles.column_wrap_widths.insert(MEMO_COL, MEMO_WRAP_WIDTH);
 
     let mut saw_superficial_loss = false;
     let mut saw_over_applied_sfl = false;
@@ -561,7 +532,7 @@ pub fn render_tx_table_model(
             ph.opt_dollar_str(d.post_status.total_acb.map(|d| *d)),
             acb_per_share.unwrap_or(empty_cell()),
             tx.affiliate.name().to_string(),
-            wrap_str_to_width(tx.memo.as_str(), 32),
+            tx.memo.clone(),
         ];
         styles.cells.insert(
             (row_idx, TX_COL),
@@ -850,34 +821,6 @@ pub fn render_total_costs(
 // MARK: Tests
 #[cfg(test)]
 mod tests {
-    use crate::portfolio::render::wrap_str_to_width;
-
-    #[test]
-    fn test_wrap_str_to_width() {
-        assert_eq!(wrap_str_to_width("", 10).as_str(), "");
-        assert_eq!(wrap_str_to_width("Bla", 10).as_str(), "Bla");
-        assert_eq!(wrap_str_to_width("  Bla  ", 10).as_str(), "  Bla  ");
-        assert_eq!(wrap_str_to_width("Bla\n  ", 10).as_str(), "Bla\n  ");
-        assert_eq!(wrap_str_to_width("Bla\nbla", 10).as_str(), "Bla\nbla");
-
-        assert_eq!(
-            wrap_str_to_width("Verylongword\nbla", 5).as_str(),
-            "Verylongword\nbla"
-        );
-        assert_eq!(
-            wrap_str_to_width("Verylongword bla", 5).as_str(),
-            "Verylongword\nbla"
-        );
-        assert_eq!(
-            wrap_str_to_width("Bla Verylongword", 5).as_str(),
-            "Bla\nVerylongword"
-        );
-        assert_eq!(
-            wrap_str_to_width("Bla1 bla2 bla3 bla4", 10).as_str(),
-            "Bla1 bla2\nbla3 bla4"
-        );
-    }
-
     #[test]
     #[rustfmt::skip]
     fn test_render_summary_gain() {
