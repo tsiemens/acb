@@ -5,7 +5,7 @@ use time::Date;
 
 use crate::{
     peripheral::{
-        broker::{Account, BrokerTx},
+        broker::{non_empty, raw_account_str, Account, BrokerTx, RawRow, RawTable},
         sheet_common::SheetParseError,
     },
     portfolio::{Currency, TxAction},
@@ -387,6 +387,60 @@ pub fn csv_to_txs(
     }
 }
 
+/// Reads every row of the main activity table of an RBC DI CSV export,
+/// without filtering or interpreting the activity types.
+///
+/// The preamble (above the header row) and the trailing disclaimers are not
+/// part of the table, and are omitted. Disclaimer lines are recognized by
+/// having fewer fields than the header.
+pub fn csv_to_raw_table(csv_data: &[u8]) -> Result<RawTable, SError> {
+    let text = std::str::from_utf8(csv_data)
+        .map_err(|e| format!("CSV is not valid UTF-8: {e}"))?;
+    let (preamble, header_line_idx) = find_header_and_split(csv_data)?;
+    let (preamble_account_num, preamble_account_type) =
+        parse_preamble_account_info(&preamble).unwrap_or_default();
+
+    let csv_portion: String =
+        text.lines().skip(header_line_idx).collect::<Vec<&str>>().join("\n");
+    let mut rdr = csv::ReaderBuilder::new()
+        .has_headers(true)
+        .flexible(true)
+        .from_reader(csv_portion.as_bytes());
+    let headers = rdr
+        .headers()
+        .map_err(|e| format!("Failed to parse CSV headers: {e}"))?
+        .clone();
+    let col_map = CsvColMap::from_record(&headers);
+    let header: Vec<String> = headers.iter().map(|h| h.trim().to_string()).collect();
+
+    let mut rows = Vec::new();
+    for result in rdr.records() {
+        let record = result.map_err(|e| format!("Failed to parse CSV: {e}"))?;
+        if record.len() < header.len() || record.iter().all(|c| c.trim().is_empty())
+        {
+            continue;
+        }
+        let get = |col: &str| col_map.get_str(&record, col).unwrap_or("");
+
+        let account_num = match get(COL_ACCOUNT) {
+            "" => preamble_account_num.as_str(),
+            n => n,
+        };
+        let account = raw_account_str(&preamble_account_type, account_num);
+        let date = [COL_SETTLEMENT_DATE, COL_DATE]
+            .iter()
+            .find_map(|c| parse_rbc_date(get(c)).ok());
+        rows.push(RawRow {
+            cells: record.iter().map(|c| c.to_string()).collect(),
+            account,
+            security: non_empty(get(COL_SYMBOL)),
+            date,
+        });
+    }
+
+    Ok(RawTable { header, rows })
+}
+
 pub fn extract_rbc_di_accounts(
     data: &[u8],
     file_name: &str,
@@ -679,5 +733,39 @@ mod tests {
         let txs = csv_to_txs(&csv, None).unwrap();
         assert_eq!(txs[0].security, "DLR.U.TO");
         assert_eq!(txs[0].currency, Currency::usd());
+    }
+
+    #[test]
+    fn test_raw_table_keeps_all_rows() {
+        let mut csv = make_csv(&[
+            "\"October 2, 2025\",\"Distribution\",\"ZEQT\",\"BMO\",\"\",\"0.07\",\"October 2, 2025\",\"12345678\",\"1.58\",\"CAD\",\"DIST ON 7367 SHS\nREC 09/29/26\"",
+            "\"December 8, 2025\",\"Deposits & Contributions\",\"\",\"\",\"\",\"\",\"December 8, 2025\",\"\",\"1200\",\"CAD\",\"desc\"",
+            "\"January 3, 2026\",\"Buy\",\"XEQT\",\"ISHARES\",\"10\",\"40.00\",\"\",\"12345678\",\"-400\",\"CAD\",\"desc\"",
+        ]);
+        csv.extend_from_slice(b"\n\n\"Disclaimers\"\n\"Some disclaimer, text\"\n");
+
+        let table = csv_to_raw_table(&csv).unwrap();
+        assert_eq!(table.header.len(), 11);
+        assert_eq!(table.header[0], "Date");
+        assert_eq!(table.rows.len(), 3);
+
+        let r0 = &table.rows[0];
+        assert_eq!(r0.cells[1], "Distribution");
+        assert_eq!(r0.cells[4], "");
+        assert_eq!(r0.cells[10], "DIST ON 7367 SHS\nREC 09/29/26");
+        assert_eq!(r0.security.as_deref(), Some("ZEQT"));
+        assert_eq!(r0.account.as_deref(), Some("RESP Family 12345678"));
+        assert_eq!(r0.date, Some(time::macros::date!(2025 - 10 - 02)));
+
+        // Empty account and symbol
+        let r1 = &table.rows[1];
+        assert_eq!(r1.security, None);
+        assert_eq!(r1.account.as_deref(), Some("RESP Family 12345678"));
+
+        // Falls back to the trade date when there is no settlement date
+        assert_eq!(
+            table.rows[2].date,
+            Some(time::macros::date!(2026 - 01 - 03))
+        );
     }
 }

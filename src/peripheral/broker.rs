@@ -8,6 +8,7 @@ use super::sheet_common::SheetParseError;
 mod broker_tx;
 mod file_detect;
 mod fx_tracker;
+mod raw_table;
 
 // Individual brokers
 pub mod etrade;
@@ -27,6 +28,7 @@ pub struct SheetToTxsErr {
 pub use broker_tx::*;
 pub use file_detect::*;
 pub use fx_tracker::*;
+pub use raw_table::*;
 
 pub fn is_registered_account_type(account_type: &str) -> bool {
     lazy_static::lazy_static! {

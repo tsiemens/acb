@@ -21,6 +21,34 @@ fn strip_whitespace(s: &str) -> String {
     s.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
+/// Formats a cell close to how it is shown in a spreadsheet app, for
+/// passing cells through as text. Empty cells become "". Date cells become
+/// "YYYY-MM-DD" (with " HH:MM:SS" if they have a time part).
+pub fn cell_to_raw_string(cell: &Data) -> String {
+    match cell {
+        Data::String(s) => s.clone(),
+        Data::Bool(b) => b.to_string(),
+        Data::Error(e) => format!("{e:?}"),
+        Data::Empty => String::new(),
+        Data::Int(v) => v.to_string(),
+        Data::Float(v) => v.to_string(),
+        Data::DateTime(dt) => {
+            if dt.is_datetime() {
+                let (y, mo, d, h, mi, s, _ms) = dt.to_ymd_hms_milli();
+                if (h, mi, s) == (0, 0, 0) {
+                    format!("{y:04}-{mo:02}-{d:02}")
+                } else {
+                    format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}")
+                }
+            } else {
+                dt.as_f64().to_string()
+            }
+        }
+        Data::DateTimeIso(s) => s.clone(),
+        Data::DurationIso(s) => s.clone(),
+    }
+}
+
 pub struct SheetReader<'a> {
     col_name_to_index: HashMap<String, usize>,
     row: Option<&'a [Data]>,

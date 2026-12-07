@@ -429,3 +429,165 @@ fn test_rbc_di_basic_with_config() {
     assert!(!err.contains("Errors:"));
     verify_csv(&out, &apply_alt_affiliate_subs(RBC_BASIC_EXP_CSV));
 }
+
+// ---- --raw tests ----
+
+fn csv_records(csv_text: &str) -> Vec<Vec<String>> {
+    csv::ReaderBuilder::new()
+        .has_headers(false)
+        .from_reader(StrReader::from(csv_text))
+        .records()
+        .map(|r| r.unwrap().iter().map(|c| c.to_string()).collect())
+        .collect()
+}
+
+/// Returns the values in the column named `col` (excluding the header).
+fn csv_column(csv_text: &str, col: &str) -> Vec<String> {
+    let recs = csv_records(csv_text);
+    let idx = recs[0].iter().position(|h| h == col).unwrap();
+    recs[1..].iter().map(|r| r[idx].clone()).collect()
+}
+
+#[test]
+fn test_rbc_di_raw() {
+    let (res, out, err) = run_and_get_output(parse_rbc_args(vec!["--raw"]));
+    assert_eq!("", &err);
+    res.unwrap();
+
+    let recs = csv_records(&out);
+    assert_eq!(
+        recs[0],
+        vec![
+            "Date",
+            "Activity",
+            "Symbol",
+            "Symbol Description",
+            "Quantity",
+            "Price",
+            "Settlement Date",
+            "Account",
+            "Value",
+            "Currency",
+            "Description"
+        ]
+    );
+    // All 12 activities, without the preamble or disclaimers.
+    assert_eq!(recs.len(), 13);
+    assert_vec_eq(
+        csv_column(&out, "Activity"),
+        vec![
+            "Buy",
+            "Buy",
+            "Sell",
+            "Distribution",
+            "Return of Capital",
+            "Deposits & Contributions",
+            "Fees",
+            "Reorganization",
+            "Buy",
+            "Sell",
+            "Buy",
+            "Sell",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect(),
+    );
+    // Cells are passed through as-is
+    assert_eq!(
+        recs[4],
+        vec![
+            "April 1, 2025",
+            "Distribution",
+            "XEQT",
+            "ISHARES CORE EQUITY ETF PORTFOLIO UNITS",
+            "",
+            "0.10",
+            "April 1, 2025",
+            "12345678",
+            "0.60",
+            "CAD",
+            "ISHARES CORE EQUITY ETF PORTFOLIO UNITS DIST ON 6 SHS"
+        ]
+    );
+}
+
+#[test]
+fn test_rbc_di_raw_filters() {
+    let (res, out, err) = run_and_get_output(parse_rbc_args(vec![
+        "--raw",
+        "--security",
+        "ZNQ",
+        "--account",
+        "TFSA",
+        "--year",
+        "2025",
+    ]));
+    assert_eq!("", &err);
+    res.unwrap();
+    assert_vec_eq(
+        csv_column(&out, "Activity"),
+        vec!["Buy", "Return of Capital", "Reorganization", "Sell"]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+    );
+
+    let (res, out, _) =
+        run_and_get_output(parse_rbc_args(vec!["--raw", "--year", "2024"]));
+    res.unwrap();
+    assert_eq!(csv_records(&out).len(), 1); // Header only
+
+    let (res, out, _) =
+        run_and_get_output(parse_rbc_args(vec!["--raw", "--account", "RRSP"]));
+    res.unwrap();
+    assert_eq!(csv_records(&out).len(), 1); // Header only
+}
+
+#[test]
+fn test_qt_raw() {
+    let (res, out, err) = run_and_get_output(parse_qt_args("basic", vec!["--raw"]));
+    assert_eq!("", &err);
+    res.unwrap();
+
+    let recs = csv_records(&out);
+    assert_eq!(recs[0][0], "Transaction Date");
+    assert_eq!(recs[0][2], "Action");
+    // Multiple accounts are fine without --account in raw mode, and rows for
+    // actions which are not converted (DIV with no symbol, INT, etc) are kept.
+    let actions = csv_column(&out, "Action");
+    for a in ["DIV", "BRW", "INT", "CON", "EFT", ""] {
+        assert!(
+            actions.contains(&a.to_string()),
+            "{a} missing from {actions:?}"
+        );
+    }
+    assert_eq!(actions.len(), 29);
+
+    let (res, out, err) = run_and_get_output(parse_qt_args(
+        "basic",
+        vec!["--raw", "--account", "margin", "--security", "UCO"],
+    ));
+    assert_eq!("", &err);
+    res.unwrap();
+    assert_vec_eq(
+        csv_column(&out, "Action"),
+        vec!["BUY", "Sell", "DIS", "LIQ", "DIV"]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+    );
+}
+
+#[test]
+fn test_raw_conflicting_args() {
+    for flag in ["--no-fx", "--no-sort"] {
+        let res = Args::try_parse_from(vec![
+            "tx-export-convert",
+            "--raw",
+            flag,
+            "foo.csv",
+        ]);
+        assert!(res.is_err(), "{flag} should conflict with --raw");
+    }
+}

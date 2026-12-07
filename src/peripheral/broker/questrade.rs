@@ -8,7 +8,10 @@ use time::Date;
 use crate::{
     app::config::AcbConfig,
     peripheral::{
-        broker::{Account, BrokerTx, FxTracker, FxtRow},
+        broker::{
+            non_empty, raw_account_str, Account, BrokerTx, FxTracker, FxtRow,
+            RawRow, RawTable,
+        },
         sheet_common::SheetParseError,
     },
     portfolio::{tx_utils::resolve_rename, Currency, TxAction},
@@ -305,6 +308,54 @@ pub fn sheet_to_txs(
     } else {
         Ok(txs)
     }
+}
+
+/// Reads every row of a QT activities sheet without filtering or
+/// interpreting the transaction actions. Fully empty rows are skipped.
+pub fn sheet_to_raw_table(sheet: &Range<Data>) -> Result<RawTable, SError> {
+    use crate::peripheral::excel::cell_to_raw_string;
+
+    let mut rows = sheet.rows();
+    let header: Vec<String> = rows
+        .next()
+        .ok_or_else(|| "Sheet was empty".to_string())?
+        .iter()
+        .map(|c| cell_to_raw_string(c).trim().to_string())
+        .collect();
+
+    let col = |name: &str| {
+        let name: String = name.split_whitespace().collect();
+        header.iter().position(|h| h.split_whitespace().collect::<String>() == name)
+    };
+    let account_type_col = col("Account Type");
+    let account_num_col = col("Account #");
+    let symbol_col = col("Symbol");
+    let date_cols = [col("Settlement Date"), col("Transaction Date")];
+
+    let mut raw_rows = Vec::new();
+    for row in rows {
+        let cells: Vec<String> = row.iter().map(cell_to_raw_string).collect();
+        if cells.iter().all(|c| c.trim().is_empty()) {
+            continue;
+        }
+        let cell = |i: Option<usize>| -> &str {
+            i.and_then(|i| cells.get(i)).map_or("", |c| c.trim())
+        };
+        let account = raw_account_str(cell(account_type_col), cell(account_num_col));
+        let security = non_empty(cell(symbol_col));
+        let date = date_cols.iter().find_map(|c| convert_date_str(cell(*c)).ok());
+        raw_rows.push(RawRow {
+            account,
+            security,
+            date,
+            cells,
+        });
+    }
+
+    Ok(RawTable {
+        header,
+        rows: raw_rows,
+    })
 }
 
 fn build_desc_symbol_aliases(sheet: &Range<Data>) -> HashMap<String, String> {
@@ -716,5 +767,70 @@ mod tests {
             !txs.iter().any(|tx| tx.security == "ZPOISON"),
             "non-trade rows must not be used as REI symbol aliases"
         );
+    }
+
+    #[cfg(feature = "xlsx_write")]
+    #[test]
+    fn test_raw_table_keeps_all_rows() {
+        use rust_xlsxwriter::{ExcelDateTime, Format, Workbook};
+
+        let mut wb = Workbook::new();
+        let sheet = wb.add_worksheet();
+        let headers = [
+            "Transaction Date",
+            "Settlement Date",
+            "Action",
+            "Symbol",
+            "Net Amount",
+            "Account #",
+            "Account Type",
+        ];
+        for (col, value) in headers.iter().enumerate() {
+            sheet.write(0, col as u16, *value).unwrap();
+        }
+        // Row with string dates, an empty symbol and numeric cells
+        sheet.write(1, 0, "2026-02-17 12:00:00 AM").unwrap();
+        sheet.write(1, 1, "2026-02-18 12:00:00 AM").unwrap();
+        sheet.write(1, 2, "INT").unwrap();
+        sheet.write(1, 4, 1.25).unwrap();
+        sheet.write(1, 5, 10000001).unwrap();
+        sheet.write(1, 6, "Individual TFSA").unwrap();
+        // (Row 2 is fully empty, and should be skipped)
+        // Row with a date cell, and multi-line text
+        let dt = ExcelDateTime::from_ymd(2026, 3, 4).unwrap();
+        let date_fmt = Format::new().set_num_format("yyyy-mm-dd");
+        sheet.write_datetime_with_format(3, 0, &dt, &date_fmt).unwrap();
+        sheet.write(3, 2, "DIV").unwrap();
+        sheet.write(3, 3, "FOO\nBAR").unwrap();
+
+        let rg = read_xl_data(wb.save_to_buffer().unwrap(), None).unwrap();
+        let table = sheet_to_raw_table(&rg).unwrap();
+        assert_eq!(table.header, headers);
+        assert_eq!(table.rows.len(), 2);
+
+        let r0 = &table.rows[0];
+        assert_eq!(
+            r0.cells,
+            vec![
+                "2026-02-17 12:00:00 AM",
+                "2026-02-18 12:00:00 AM",
+                "INT",
+                "",
+                "1.25",
+                "10000001",
+                "Individual TFSA"
+            ]
+        );
+        assert_eq!(r0.security, None);
+        assert_eq!(r0.account.as_deref(), Some("Individual TFSA 10000001"));
+        assert_eq!(r0.date, Some(time::macros::date!(2026 - 02 - 18)));
+
+        let r1 = &table.rows[1];
+        assert_eq!(r1.cells[0], "2026-03-04");
+        assert_eq!(r1.cells[3], "FOO\nBAR");
+        assert_eq!(r1.security.as_deref(), Some("FOO\nBAR"));
+        assert_eq!(r1.account, None);
+        // Falls back to the transaction date
+        assert_eq!(r1.date, Some(time::macros::date!(2026 - 03 - 04)));
     }
 }

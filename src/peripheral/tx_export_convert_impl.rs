@@ -22,6 +22,7 @@ use crate::write_errln;
 use super::broker::questrade;
 use super::broker::rbc_di;
 use super::broker::BrokerTx;
+use super::broker::{RawRow, RawTable};
 use super::excel::{read_xl_source, XlSource};
 
 fn filter_and_verify_tx_accounts(
@@ -260,6 +261,52 @@ pub fn convert_csv_broker_txs(
     })
 }
 
+/// Reads the main transaction table of a broker export, keeping every row
+/// (including dividends, interest, and other activity which is not converted
+/// into ACB transactions) with the original column names and cell text.
+pub fn read_raw_broker_table(
+    path: &std::path::Path,
+    broker: &BrokerArg,
+    sheet: Option<&str>,
+) -> Result<RawTable, SError> {
+    match broker {
+        BrokerArg::Questrade => {
+            let rg = read_xl_source(XlSource::Path(path.to_path_buf()), sheet)?;
+            questrade::sheet_to_raw_table(&rg)
+        }
+        BrokerArg::RbcDi => {
+            let data = std::fs::read(path)
+                .map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+            rbc_di::csv_to_raw_table(&data)
+        }
+    }
+}
+
+/// Filters raw rows the same way as converted transactions. Rows which lack
+/// the value being filtered on (e.g. no symbol for an interest payment, when
+/// filtering by security) are excluded.
+fn filter_raw_rows(
+    rows: Vec<RawRow>,
+    account_filter: Option<&Regex>,
+    security_filter: Option<&Regex>,
+    date_range: Option<&DateRange>,
+) -> Vec<RawRow> {
+    rows.into_iter()
+        .filter(|r| {
+            account_filter
+                .map_or(true, |f| r.account.as_ref().is_some_and(|a| f.is_match(a)))
+        })
+        .filter(|r| {
+            security_filter
+                .map_or(true, |f| r.security.as_ref().is_some_and(|s| f.is_match(s)))
+        })
+        .filter(|r| {
+            date_range
+                .map_or(true, |dr| r.date.as_ref().is_some_and(|d| dr.contains(d)))
+        })
+        .collect()
+}
+
 /// A convenience script to convert export files from brokerages to the ACB
 /// transaction csv format.
 /// Supports Questrade (.xlsx) and RBC Direct Investing (.csv).
@@ -322,6 +369,17 @@ pub struct Args {
     ///   Windows: %APPDATA%\acb\acb-config.json
     #[arg(long, verbatim_doc_comment)]
     pub config: Option<PathBuf>,
+
+    /// Instead of converting to ACB transactions, output every row of the
+    /// export's transaction table as-is (including dividends, interest,
+    /// deposits, fees, etc.), with the original column names.
+    ///
+    /// Rows are output in their original order. Cells are passed through
+    /// unchanged, except for spreadsheet date cells, which are written as
+    /// YYYY-MM-DD. --account, --security and --year filter rows, and exclude
+    /// rows which lack that value (eg. --security excludes rows with no symbol).
+    #[arg(long, conflicts_with_all = ["no_fx", "usd_exchange_rate", "no_sort"])]
+    pub raw: bool,
 }
 
 pub fn run() -> Result<(), ()> {
@@ -359,6 +417,20 @@ pub fn run_with_args(
             }
         },
     };
+
+    if args.raw {
+        return run_raw(
+            &args.export_file,
+            &broker,
+            args.sheet.as_deref(),
+            args.account.as_ref(),
+            args.security.as_ref(),
+            date_range.as_ref(),
+            args.pretty,
+            out_w,
+            err_w,
+        );
+    }
 
     let convert_result = match broker {
         BrokerArg::RbcDi => {
@@ -444,6 +516,40 @@ pub fn run_with_args(
     } else {
         Ok(())
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_raw(
+    export_file: &std::path::Path,
+    broker: &BrokerArg,
+    sheet: Option<&str>,
+    account_filter: Option<&Regex>,
+    security_filter: Option<&Regex>,
+    date_range: Option<&DateRange>,
+    pretty: bool,
+    out_w: WriteHandle,
+    mut err_w: WriteHandle,
+) -> Result<(), ()> {
+    let raw_table = read_raw_broker_table(export_file, broker, sheet)
+        .map_err(|e| write_errln!(err_w, "{e}"))?;
+    let rows =
+        filter_raw_rows(raw_table.rows, account_filter, security_filter, date_range);
+
+    let render_table = crate::portfolio::render::RenderTable {
+        header: raw_table.header,
+        rows: rows.into_iter().map(|r| r.cells).collect(),
+        ..Default::default()
+    };
+    let mut printer: Box<dyn AcbWriter> = if pretty {
+        Box::new(TextWriter::new(out_w))
+    } else {
+        Box::new(CsvWriter::new_to_writer(out_w))
+    };
+    let table_title = format!("{} rows", export_file.display());
+    let csv_file_name = format!("{}_rows.csv", export_file.display());
+    printer
+        .print_render_table(&table_title, &csv_file_name, &render_table)
+        .map_err(|e| write_errln!(err_w, "{e}"))
 }
 
 #[cfg(test)]
