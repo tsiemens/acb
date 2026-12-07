@@ -22,11 +22,26 @@ pub struct Holding {
     pub last_settlement_date: Date,
 }
 
+/// A security whose holdings could not be determined.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct HoldingsError {
+    pub security: Security,
+    pub err_msg: String,
+    /// Settlement date of the tx which caused the error, if known.
+    pub err_settlement_date: Option<Date>,
+}
+
+impl std::fmt::Display for HoldingsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.security, self.err_msg)
+    }
+}
+
 pub struct Holdings {
     /// Sorted by security, then affiliate name.
     pub holdings: Vec<Holding>,
-    /// Securities whose holdings could not be determined.
-    pub errors: Vec<String>,
+    /// Sorted by security.
+    pub errors: Vec<HoldingsError>,
 }
 
 /// Gets each (security, affiliate) position with a non-zero share balance or
@@ -39,13 +54,17 @@ pub fn get_holdings_as_of(
     as_of: Date,
 ) -> Holdings {
     let mut holdings = Vec::<Holding>::new();
-    let mut errors = Vec::<String>::new();
+    let mut errors = Vec::<HoldingsError>::new();
 
     for (sec, deltas_res) in deltas_by_sec {
         if let Err(e) = &deltas_res.0 {
             // If the failing tx's date is unknown, we can't trust any of it.
             if e.err_settlement_date.map_or(true, |d| d <= as_of) {
-                errors.push(format!("{sec}: {}", e.err_msg));
+                errors.push(HoldingsError {
+                    security: sec.clone(),
+                    err_msg: e.err_msg.clone(),
+                    err_settlement_date: e.err_settlement_date,
+                });
                 continue;
             }
         }
@@ -220,6 +239,8 @@ mod tests {
         let h = get_holdings_as_of(&deltas, err_settle);
         assert!(h.holdings.is_empty());
         assert_eq!(h.errors.len(), 1);
-        assert!(h.errors[0].starts_with("FOO: "), "{}", h.errors[0]);
+        assert_eq!(h.errors[0].security, "FOO");
+        assert_eq!(h.errors[0].err_settlement_date, Some(err_settle));
+        assert!(h.errors[0].to_string().starts_with("FOO: "), "{}", h.errors[0]);
     }
 }

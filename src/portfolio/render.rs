@@ -230,6 +230,65 @@ impl PrintHelper {
     }
 }
 
+/// The ACB of the shares sold by a Sell delta (pre-sale ACB per share
+/// times shares sold). None if there was no ACB (registered) or no shares.
+pub fn sell_acb_of_sale(d: &TxDelta, shares_sold: Decimal) -> Option<Decimal> {
+    if !is_positive(&*d.pre_status.share_balance) {
+        return None;
+    }
+    d.pre_status.total_acb.map(|pre_total_acb| {
+        let pre_acb_per_share = *pre_total_acb / *d.pre_status.share_balance;
+        pre_acb_per_share * shares_sold
+    })
+}
+
+/// The (total, per share) amounts of a distribution, in the tx currency,
+/// given the shares held. The per-share amount is None if a total is given and
+/// no shares are held.
+pub fn dist_amounts(
+    dist_specs: &super::DistTxSpecifics,
+    shares_held: Decimal,
+) -> (Decimal, Option<Decimal>) {
+    match &dist_specs.amount {
+        super::TotalOrAmountPerShare::Total(total) => {
+            (**total, total.checked_div(shares_held))
+        }
+        super::TotalOrAmountPerShare::AmountPerShare(aps) => {
+            (shares_held * **aps, Some(**aps))
+        }
+    }
+}
+
+/// The change in this affiliate's share balance from a delta (e.g. by a split).
+pub fn delta_share_balance_change(d: &TxDelta) -> Decimal {
+    *d.post_status.share_balance - *d.pre_status.share_balance
+}
+
+/// The change in ACB from a delta, as displayed. None when it isn't
+/// meaningful for the action (splits, summaries, balances, and zero-change
+/// CGDivs), or when ACB isn't tracked (registered).
+pub fn displayed_acb_delta(d: &TxDelta) -> Option<Decimal> {
+    let acb_delta = d.acb_delta();
+    match d.tx.action() {
+        TxAction::Split | TxAction::SummaryGain | TxAction::Balance => None,
+        // Theoretically, the delta should _always_ be zero with CGDiv,
+        // but for the sake of sanity, let's not hide it if not.
+        TxAction::CGDiv if acb_delta.is_some_and(|v| v.is_zero()) => None,
+        _ => acb_delta,
+    }
+}
+
+/// The ACB per share after a delta. None if the share balance is zero or
+/// ACB isn't tracked (registered).
+pub fn post_acb_per_share(d: &TxDelta) -> Option<Decimal> {
+    if !is_positive(&*d.post_status.share_balance) {
+        return None;
+    }
+    d.post_status
+        .total_acb
+        .map(|post_acb| *post_acb / *d.post_status.share_balance)
+}
+
 pub fn render_tx_table_model(
     deltas: &Vec<TxDelta>,
     gains: &CumulativeCapitalGains,
@@ -334,7 +393,7 @@ pub fn render_tx_table_model(
         let mut commission: Option<String> = None;
         let mut capital_gains: Option<String> = None;
         let mut new_share_balance = String::new();
-        let mut acb_delta = d.acb_delta();
+        let acb_delta = displayed_acb_delta(d);
 
         match &tx.action_specifics {
             super::TxActionSpecifics::Buy(_) | super::TxActionSpecifics::Sell(_) => {
@@ -358,20 +417,8 @@ pub fn render_tx_table_model(
                     &buy_sell_specs.tx_currency_and_rate,
                 );
                 if tx.action() == super::TxAction::Sell {
-                    acb_of_sale = if is_positive(&*d.pre_status.share_balance) {
-                        match d.pre_status.total_acb {
-                            Some(pre_total_acb) => {
-                                let pre_acb_per_share =
-                                    *pre_total_acb / *d.pre_status.share_balance;
-                                Some(ph.dollar_str(
-                                    pre_acb_per_share * *buy_sell_specs.shares,
-                                ))
-                            }
-                            None => None,
-                        }
-                    } else {
-                        None
-                    };
+                    acb_of_sale = sell_acb_of_sale(d, *buy_sell_specs.shares)
+                        .map(|v| ph.dollar_str(v));
 
                     if let Some(cap_gain) = d.capital_gain {
                         capital_gains = Some(format!(
@@ -402,29 +449,15 @@ pub fn render_tx_table_model(
             | super::TxActionSpecifics::RiCGDist(dist_specs)
             | super::TxActionSpecifics::RiDiv(dist_specs)
             | super::TxActionSpecifics::CGDiv(dist_specs) => {
-                shares = Some(*d.pre_status.share_balance);
-                match &dist_specs.amount {
-                    super::TotalOrAmountPerShare::Total(total) => {
-                        amount_str = ph.curr_with_fx_str(
-                            **total,
-                            &dist_specs.tx_currency_and_rate,
-                        );
-                        amount_per_share_str = ph.curr_with_fx_str(
-                            **total / shares.unwrap(),
-                            &dist_specs.tx_currency_and_rate,
-                        );
-                    }
-                    super::TotalOrAmountPerShare::AmountPerShare(aps) => {
-                        amount_str = ph.curr_with_fx_str(
-                            shares.unwrap() * **aps,
-                            &dist_specs.tx_currency_and_rate,
-                        );
-                        amount_per_share_str = ph.curr_with_fx_str(
-                            **aps,
-                            &dist_specs.tx_currency_and_rate,
-                        );
-                    }
-                }
+                let shares_held = *d.pre_status.share_balance;
+                shares = Some(shares_held);
+                let (total, per_share) = dist_amounts(dist_specs, shares_held);
+                amount_str =
+                    ph.curr_with_fx_str(total, &dist_specs.tx_currency_and_rate);
+                amount_per_share_str = ph.opt_curr_with_fx_str(
+                    per_share,
+                    &dist_specs.tx_currency_and_rate,
+                );
 
                 if let Some(cap_gain) = d.capital_gain {
                     capital_gains = Some(format!(
@@ -433,14 +466,6 @@ pub fn render_tx_table_model(
                     ));
                     cap_gain_kind = gain_loss_kind(cap_gain);
                     saw_t_slip_cap_gain = true;
-                }
-
-                if acb_delta.is_some_and(|v| v.is_zero())
-                    && tx.action() == super::TxAction::CGDiv
-                {
-                    // Theoretically, the delta should _always_ be zero with CGDiv,
-                    // but for the sake of sanity, let's not overwrite it if not.
-                    acb_delta = None;
                 }
             }
             super::TxActionSpecifics::SummaryGain(sg_specs) => {
@@ -457,7 +482,6 @@ pub fn render_tx_table_model(
                     cap_gain_kind = gain_loss_kind(cap_gain);
                     saw_summary_gain = true;
                 }
-                acb_delta = None;
             }
             super::TxActionSpecifics::Sfla(sfla_specs) => {
                 amount_str = ph.curr_with_fx_str(
@@ -475,8 +499,7 @@ pub fn render_tx_table_model(
                 // mult factor along the new balance. We render an approximate of
                 // the multiplication factor, since we don't actually multiple
                 // by the factor itself in practice.
-                shares =
-                    Some(*d.post_status.share_balance - *d.pre_status.share_balance);
+                shares = Some(delta_share_balance_change(d));
                 let factor = *split_specs.ratio.pre_to_post_factor();
                 let factor_str = if factor.fract().is_zero() {
                     factor.trunc().to_string()
@@ -489,8 +512,6 @@ pub fn render_tx_table_model(
                     split_specs.ratio,
                     factor_str
                 );
-                // Splits to not affect ACB, so we don't want to show anything
-                acb_delta = None;
             }
             super::TxActionSpecifics::Balance(bal_specs) => {
                 // Not a trade. Show the position established, with its total ACB
@@ -501,20 +522,11 @@ pub fn render_tx_table_model(
                     .map(|acb| ph.dollar_str(*acb))
                     .unwrap_or_default();
                 new_share_balance = changing_new_share_balance_str();
-                acb_delta = None;
             }
         }
 
         let acb_per_share: Option<String> =
-            if is_positive(&*d.post_status.share_balance) {
-                if let Some(post_acb) = d.post_status.total_acb {
-                    Some(ph.dollar_str(*post_acb / *d.post_status.share_balance))
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
+            post_acb_per_share(d).map(|v| ph.dollar_str(v));
 
         let row = vec![
             tx.security.clone(),
@@ -724,7 +736,7 @@ pub fn render_holdings(
         notes: vec![format!(
             "Holdings as of the end of {as_of}, by settlement date."
         )],
-        errors: holdings.errors.clone(),
+        errors: holdings.errors.iter().map(|e| e.to_string()).collect(),
         styles,
     }
 }

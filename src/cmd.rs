@@ -217,9 +217,15 @@ pub struct Args {
     /// Cells are the same as in the -d/-z files, and --print-full-values
     /// applies. The "[!] There are errors..." summary goes to stderr.
     ///
+    /// "json" prints a single JSON document, for scripts and tools, e.g.
+    ///   acb --format json x.csv | jq '.securities[].rows[-1].share_balance'
+    /// JSON values are always at full precision (--print-full-values is
+    /// ignored), and decimals are strings. JSON field reference:
+    /// docs/json-output.md in the source repository.
+    ///
     /// Only applies to stdout, so cannot be used with -d/-z, which always
     /// write CSV files. With --summarize-before (which always prints CSV),
-    /// only "csv" and "text" are allowed, and they make no difference.
+    /// "json" is not supported, and "csv" makes no difference.
     #[arg(long, value_enum, value_name = "FORMAT", default_value_t = FormatArg::Text)]
     pub format: FormatArg,
 
@@ -245,6 +251,7 @@ pub struct Args {
 pub enum FormatArg {
     Text,
     Csv,
+    Json,
 }
 
 impl From<FormatArg> for OutputFormat {
@@ -252,6 +259,7 @@ impl From<FormatArg> for OutputFormat {
         match f {
             FormatArg::Text => OutputFormat::Text,
             FormatArg::Csv => OutputFormat::Csv,
+            FormatArg::Json => OutputFormat::Json,
         }
     }
 }
@@ -265,6 +273,11 @@ fn validate_format_args(args: &Args) -> Result<(), String> {
         return Err(
             "--format only applies to stdout; -d/-z always write CSV files"
                 .to_string(),
+        );
+    }
+    if args.format == FormatArg::Json && args.summarize_before.is_some() {
+        return Err(
+            "--format json is not supported with --summarize-before".to_string()
         );
     }
     Ok(())
@@ -619,6 +632,32 @@ mod tests {
                 "x.csv"
             ]),
             Ok(())
+        );
+        assert_eq!(
+            validate_format(&[
+                "acb",
+                "--format",
+                "json",
+                "--summarize-before",
+                "2020-01-01",
+                "x.csv"
+            ]),
+            Err("--format json is not supported with --summarize-before".to_string())
+        );
+        assert_eq!(
+            validate_format(&[
+                "acb",
+                "--format",
+                "json",
+                "--holdings-as-of",
+                "today",
+                "x.csv"
+            ]),
+            Ok(())
+        );
+        assert_eq!(
+            validate_format(&["acb", "--format", "json", "-d", "o", "x.csv"]),
+            dz_err
         );
         // Not a valid format
         assert!(validate_format(&["acb", "--format", "xml", "x.csv"]).is_err());
