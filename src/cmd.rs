@@ -217,17 +217,21 @@ pub struct Args {
     /// Cells are the same as in the -d/-z files, and --print-full-values
     /// applies. The "[!] There are errors..." summary goes to stderr.
     ///
-    /// "json" prints a single JSON document, for scripts and tools, e.g.
-    ///   acb --format json x.csv | jq '.securities[].rows[-1].share_balance'
-    /// JSON values are always at full precision (--print-full-values is
-    /// ignored), and decimals are strings. JSON field reference:
-    /// docs/json-output.md in the source repository.
+    /// "json" prints a single JSON document, for scripts and tools. JSON
+    /// values are always at full precision (--print-full-values is ignored),
+    /// and decimals are strings. JSON field reference: acb --help-json
+    ///
+    /// Example: acb --format json x.csv | jq '.aggregate_gains.by_year'
     ///
     /// Only applies to stdout, so cannot be used with -d/-z, which always
     /// write CSV files. With --summarize-before (which always prints CSV),
     /// "json" is not supported, and "csv" makes no difference.
     #[arg(long, value_enum, value_name = "FORMAT", default_value_t = FormatArg::Text)]
     pub format: FormatArg,
+
+    /// Print the reference for the --format json output, and exit.
+    #[arg(long, exclusive = true)]
+    pub help_json: bool,
 
     /// When to colour the output tables.
     ///
@@ -246,6 +250,9 @@ pub struct Args {
     #[arg(long, verbatim_doc_comment)]
     pub config: Option<PathBuf>,
 }
+
+/// The reference for the JSON output (--help-json).
+pub const JSON_OUTPUT_DOC: &str = include_str!("../docs/json-output.md");
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FormatArg {
@@ -411,6 +418,11 @@ pub fn command_main() -> Result<(), ExitCode> {
     crate::tracing::setup_tracing();
 
     let args = parse_args();
+
+    if args.help_json {
+        print!("{JSON_OUTPUT_DOC}");
+        return Ok(());
+    }
 
     if let Err(e) = validate_format_args(&args) {
         Args::command().error(clap::error::ErrorKind::ArgumentConflict, e).exit();
@@ -659,6 +671,9 @@ mod tests {
             validate_format(&["acb", "--format", "json", "-d", "o", "x.csv"]),
             dz_err
         );
+        // --help-json needs no CSV files, but must be alone
+        assert_eq!(validate_format(&["acb", "--help-json"]), Ok(()));
+        assert!(validate_format(&["acb", "--help-json", "x.csv"]).is_err());
         // Not a valid format
         assert!(validate_format(&["acb", "--format", "xml", "x.csv"]).is_err());
     }

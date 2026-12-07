@@ -79,6 +79,7 @@ Integration tests live in `tests/` and test end-to-end rendering, FX rate loadin
 - **Cargo features**: `default = ["cliapp", "pdf_parse", "xlsx_read", "xlsx_write"]`; `wasm` disables non-WASM-compatible deps; `testlib` exposes test helpers.
 - **Decimal arithmetic**: Uses `rust_decimal` throughout. Custom wrapper types (`PosDecimal`, `GreaterEqualZeroDecimal`, etc.) in `src/util/decimal.rs` enforce invariants.
 - **Async**: Uses `async-std` (not tokio). Tests use `async_std::task::block_on`.
+- **JSON output contract**: `docs/json-output.md` documents the `--format json` output (model in `src/app/outfmt/json.rs`), and is embedded in the binary for `acb --help-json`. Change it in the same commit as any change to the JSON model, and bump `SCHEMA_VERSION` on breaking changes (removing/renaming a field, or changing its type or meaning). A unit test checks that every JSON key is mentioned in the doc.
 - **Formatting**: `.rustfmt.toml` configures rustfmt. Run `make rustfmt` before submitting PRs. Some line-width allowances are made for unit tests.
 
 ## Git
