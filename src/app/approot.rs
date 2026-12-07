@@ -1,7 +1,9 @@
-mod approot_common;
-mod calc_approot;
+pub(crate) mod approot_common;
+pub(crate) mod calc_approot;
 #[cfg(not(target_arch = "wasm32"))]
 mod holdings_approot;
+#[cfg(not(target_arch = "wasm32"))]
+mod json_approot;
 mod summary_approot;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -27,6 +29,10 @@ pub use crate::app::approot::summary_approot::{
     AppSummaryRenderVariant,
 };
 // Re-exports for wasm
+#[cfg(not(target_arch = "wasm32"))]
+pub use crate::app::approot::json_approot::{
+    run_acb_app_to_json_report, run_acb_app_to_json_writer,
+};
 pub use crate::app::approot::summary_approot::{
     run_acb_app_summary_to_render_model, AppSummaryRenderResult,
 };
@@ -48,6 +54,16 @@ pub async fn run_acb_app_to_console(
             summary_mode_latest_date,
             csv_file_readers,
             options,
+            config,
+            rate_loader,
+            err_printer,
+        )
+        .await
+    } else if options.output_format == OutputFormat::Json {
+        json_approot::run_acb_app_to_json_writer(
+            WriteHandle::stdout_write_handle(),
+            csv_file_readers,
+            &options,
             config,
             rate_loader,
             err_printer,
@@ -130,6 +146,10 @@ fn make_console_writer(
                     WriteHandle::stdout_write_handle(),
                     err_printer.clone(),
                 )))
+            }
+            OutputFormat::Json => {
+                write_errln!(err_printer, "JSON output does not use an AcbWriter");
+                Err(())
             }
         }
     }

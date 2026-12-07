@@ -32,6 +32,9 @@ pub enum OutputFormat {
     Text,
     /// All tables in a single CSV stream (see CsvStreamWriter)
     Csv,
+    /// A single JSON document (see outfmt::json). Not supported in summary
+    /// mode.
+    Json,
 }
 
 pub struct Options {

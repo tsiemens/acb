@@ -194,6 +194,11 @@ impl Affiliate {
     pub fn name(&self) -> &str {
         self.0.name.as_str()
     }
+    /// The name without the registered suffix or cost pool tag
+    /// (e.g. "Spouse" for "Spouse (R)").
+    pub fn base_name(&self) -> &str {
+        self.0.name_base.as_str()
+    }
     pub fn base_name_normalized(&self) -> String {
         self.0.name_base.to_lowercase()
     }

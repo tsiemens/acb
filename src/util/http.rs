@@ -58,7 +58,7 @@ pub mod standalone {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testlib"))]
 pub mod testlib {
     use crate::util::basic::SError;
 
