@@ -115,8 +115,11 @@ pub fn replace_global_security_txs(
     }
 
     // Precompute the two affiliate sets used during expansion.
-    let all_non_global: Vec<_> =
+    let mut all_non_global: Vec<_> =
         find_all_non_global_affiliates(sorted_security_txs).into_iter().collect();
+    // The set's order is arbitrary. Sort it, so that the replicated txs (and
+    // so the output rows) are in a deterministic order.
+    all_non_global.sort_by(|a, b| a.id().cmp(b.id()));
     let non_registered: Vec<_> =
         all_non_global.iter().filter(|af| !af.registered()).cloned().collect();
     let just_default_affiliate = vec![Affiliate::default()];
