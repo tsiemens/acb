@@ -22,13 +22,14 @@ use crate::{
     portfolio::{
         bookkeeping::{calc_total_costs, Costs, DeltaListResult},
         calc_security_cumulative_capital_gains,
+        duplicate_txs::{duplicate_tx_group_message, DuplicateTxGroup},
         holdings::Holdings,
         render::{
             delta_share_balance_change, displayed_acb_delta, dist_amounts,
             post_acb_per_share, sell_acb_of_sale,
         },
-        CumulativeCapitalGains, Currency, CurrencyAndExchangeRate, Security,
-        TxAction, TxActionSpecifics, TxDelta,
+        Affiliate, CumulativeCapitalGains, Currency, CurrencyAndExchangeRate,
+        Security, TxAction, TxActionSpecifics, TxDelta,
     },
     util::date::DateRange,
 };
@@ -95,7 +96,7 @@ pub struct Report {
     #[serde(flatten)]
     pub body: ReportBody,
     pub errors: Vec<Issue>,
-    /// Reserved. Always empty in schema version 1.
+    /// Duplicate tx warnings (see duplicate_tx_warnings).
     pub warnings: Vec<Issue>,
 }
 
@@ -127,7 +128,7 @@ pub enum IssueScope {
     Security,
 }
 
-/// Reserved (see #148). Never set in schema version 1.
+/// The source file and line of the tx an issue is about.
 #[derive(Serialize, Debug, Clone)]
 pub struct IssueSource {
     pub file: String,
@@ -138,7 +139,7 @@ pub struct IssueSource {
 pub struct Issue {
     pub scope: IssueScope,
     pub security: Option<Security>,
-    /// Reserved. Not known for errors in schema version 1.
+    /// The affiliate of the tx a warning is about. Not known for errors.
     pub affiliate: Option<String>,
     /// The settlement date of the failing tx, if known.
     pub date: Option<JsonDate>,
@@ -683,6 +684,35 @@ pub fn build_holdings_report(
         })
         .collect();
     report
+}
+
+/// One warning per group of duplicate txs, with the source of the first copy.
+/// The message lists the sources of all copies.
+pub fn duplicate_tx_warnings(groups: &[DuplicateTxGroup]) -> Vec<Issue> {
+    groups
+        .iter()
+        .map(|g| Issue {
+            scope: if g.tx.security.is_some() {
+                IssueScope::Security
+            } else {
+                IssueScope::Global
+            },
+            security: g.tx.security.clone(),
+            affiliate: Some(
+                g.tx.affiliate
+                    .clone()
+                    .unwrap_or_else(Affiliate::default)
+                    .name()
+                    .to_string(),
+            ),
+            date: g.tx.settlement_date.map(JsonDate),
+            source: g.sources.first().map(|src| IssueSource {
+                file: src.file.clone(),
+                line: src.line,
+            }),
+            message: duplicate_tx_group_message(g),
+        })
+        .collect()
 }
 
 /// Builds a report for when processing failed entirely (e.g. a CSV parse or

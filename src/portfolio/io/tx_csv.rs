@@ -183,11 +183,17 @@ fn csvtx_from_csv_values(
 
 pub struct TxCsvParseOptions {
     pub date_format: Option<crate::util::date::DynDateFormat>,
+    /// Warn about rows which are identical across all loaded CSVs
+    /// (see portfolio::duplicate_txs). Checked after all CSVs are loaded.
+    pub warn_duplicate_txs: bool,
 }
 
 impl Default for TxCsvParseOptions {
     fn default() -> Self {
-        Self { date_format: None }
+        Self {
+            date_format: None,
+            warn_duplicate_txs: true,
+        }
     }
 }
 

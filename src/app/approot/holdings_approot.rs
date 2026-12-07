@@ -4,12 +4,13 @@ use time::Date;
 
 use crate::{
     app::{
-        approot::approot_common::{self, Error, Options},
+        approot::approot_common::{self, DeltaModels, Error, Options},
         config::AcbConfig,
         outfmt::model::AcbWriter,
     },
     fx::io::RateLoader,
     portfolio::{
+        duplicate_txs::DuplicateTxGroup,
         holdings::{get_holdings_as_of, Holdings},
         render::{render_holdings, RenderTable},
     },
@@ -23,6 +24,8 @@ pub const HOLDINGS_CSV_NAME: &str = "holdings.csv";
 ///
 /// Respects the security and affiliate render filters. Like other render
 /// filters, these do not affect calculations.
+///
+/// Also returns the (unfiltered) duplicate tx warnings (see DeltaModels).
 pub async fn run_acb_app_to_holdings_model(
     as_of: Date,
     csv_file_readers: Vec<DescribedReader>,
@@ -30,8 +33,11 @@ pub async fn run_acb_app_to_holdings_model(
     config: Option<&AcbConfig>,
     rate_loader: &mut RateLoader,
     err_printer: WriteHandle,
-) -> Result<Holdings, Error> {
-    let mut deltas_results_by_sec = approot_common::run_acb_app_to_delta_models(
+) -> Result<(Holdings, Vec<DuplicateTxGroup>), Error> {
+    let DeltaModels {
+        deltas_by_sec: mut deltas_results_by_sec,
+        duplicate_txs,
+    } = approot_common::run_acb_app_to_delta_models(
         csv_file_readers,
         &options.csv_parse_options,
         config,
@@ -48,7 +54,7 @@ pub async fn run_acb_app_to_holdings_model(
     if let Some(af_filter) = &options.affiliate_render_filter {
         holdings.holdings.retain(|h| af_filter.matches(&h.affiliate));
     }
-    Ok(holdings)
+    Ok((holdings, duplicate_txs))
 }
 
 /// Renders the holdings (open positions) as of the end of `as_of`.
@@ -61,7 +67,7 @@ pub async fn run_acb_app_holdings_to_render_model(
     rate_loader: &mut RateLoader,
     err_printer: WriteHandle,
 ) -> Result<RenderTable, Error> {
-    let holdings = run_acb_app_to_holdings_model(
+    let (holdings, _) = run_acb_app_to_holdings_model(
         as_of,
         csv_file_readers,
         options,

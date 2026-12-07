@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::io::Write;
 
 use regex::Regex;
 use time::Date;
@@ -8,6 +9,10 @@ use crate::{
     fx::io::RateLoader,
     portfolio::{
         bookkeeping::{txs_to_delta_list, DeltaListResult},
+        duplicate_txs::{
+            duplicate_tx_group_message, find_duplicate_txs, DuplicateTxGroup,
+            SourcedCsvTx, TxSource, DUPLICATE_TXS_NOTE,
+        },
         io::{
             tx_csv::{parse_tx_csv, TxCsvParseOptions},
             tx_loader::load_tx_rates,
@@ -19,6 +24,7 @@ use crate::{
         date::DateRange,
         rw::{DescribedReader, WriteHandle},
     },
+    write_errln,
 };
 
 pub type Error = String;
@@ -91,6 +97,17 @@ pub enum AppRenderMode {
     ByAffiliateIfMultiple,
 }
 
+/// The output of run_acb_app_to_delta_models.
+pub struct DeltaModels {
+    pub deltas_by_sec: HashMap<Security, DeltaListResult>,
+    /// Identical tx rows found in the inputs (empty if
+    /// TxCsvParseOptions::warn_duplicate_txs is false). These have already
+    /// been written to err_printer as warnings.
+    // Only read by the JSON output, which is not in the wasm build.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub duplicate_txs: Vec<DuplicateTxGroup>,
+}
+
 /// This is a partial component of the app as a whole, just to generate TxDeltas.
 /// What this does _not_ do is do any aggregation calculations, like
 /// yearly capital gains and costs.
@@ -100,8 +117,9 @@ pub async fn run_acb_app_to_delta_models(
     config: Option<&AcbConfig>,
     rate_loader: &mut RateLoader,
     mut err_printer: WriteHandle,
-) -> Result<HashMap<Security, DeltaListResult>, Error> {
+) -> Result<DeltaModels, Error> {
     let mut all_txs = Vec::<Tx>::new();
+    let mut sourced_csv_txs = Vec::<SourcedCsvTx>::new();
     let mut global_read_index: u32 = 0;
     for mut csv_reader in csv_file_readers {
         let mut csv_txs = parse_tx_csv(
@@ -119,6 +137,20 @@ pub async fn run_acb_app_to_delta_models(
 
         load_tx_rates(&mut csv_txs, rate_loader).await?;
 
+        if csv_parse_options.warn_duplicate_txs {
+            // parse_tx_csv returns one tx per record, in order, after the
+            // header line.
+            sourced_csv_txs.extend(csv_txs.iter().enumerate().map(|(i, tx)| {
+                SourcedCsvTx {
+                    tx: tx.clone(),
+                    source: TxSource {
+                        file: csv_reader.desc().to_string(),
+                        line: i as u64 + 2,
+                    },
+                }
+            }));
+        }
+
         let mut txs = Vec::<Tx>::with_capacity(csv_txs.len());
         for csv_tx in csv_txs {
             txs.push(Tx::try_from(csv_tx)?)
@@ -126,6 +158,18 @@ pub async fn run_acb_app_to_delta_models(
 
         global_read_index += txs.len() as u32;
         all_txs.append(&mut txs);
+    }
+
+    let duplicate_txs = find_duplicate_txs(&sourced_csv_txs);
+    for group in &duplicate_txs {
+        write_errln!(
+            err_printer,
+            "Warning: {}",
+            duplicate_tx_group_message(group)
+        );
+    }
+    if !duplicate_txs.is_empty() {
+        write_errln!(err_printer, "{DUPLICATE_TXS_NOTE}");
     }
 
     all_txs.sort();
@@ -142,5 +186,8 @@ pub async fn run_acb_app_to_delta_models(
         delta_results.insert(sec, deltas_res);
     }
 
-    Ok(delta_results)
+    Ok(DeltaModels {
+        deltas_by_sec: delta_results,
+        duplicate_txs,
+    })
 }
