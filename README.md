@@ -92,6 +92,20 @@ Aggregate Gains
 ------------------+----------------
 ```
 
+## Machine-readable output
+
+`acb --format csv` prints all of the tables as a single CSV stream, and
+`acb --format json` prints a single JSON document, for scripts and tools.
+JSON values are always at full precision. For example, to get the capital gains
+per year:
+
+```sh
+acb --format json demo.csv | jq '.aggregate_gains.by_year'
+```
+
+The JSON fields are documented in [docs/json-output.md](docs/json-output.md)
+(also printed by `acb --help-json`).
+
 ## Installation/Build
 ### Requirements
 You'll need `cargo` to either build or install the app. Installation is faily simple:

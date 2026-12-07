@@ -1145,4 +1145,68 @@ mod tests {
         assert!(s.starts_with("{\n  \"schema_version\": 1,\n"), "{s}");
         assert!(s.ends_with("}\n"));
     }
+
+    /// Collects every key in v, recursively, except for the keys of maps keyed
+    /// by data (by_security).
+    fn collect_keys(v: &Value, keys: &mut std::collections::BTreeSet<String>) {
+        match v {
+            Value::Object(m) => {
+                for (k, child) in m {
+                    keys.insert(k.clone());
+                    if k == "by_security" {
+                        continue;
+                    }
+                    collect_keys(child, keys);
+                }
+            }
+            Value::Array(a) => a.iter().for_each(|c| collect_keys(c, keys)),
+            _ => (),
+        }
+    }
+
+    /// Every field of the JSON model must be documented in docs/json-output.md
+    #[test]
+    #[rustfmt::skip]
+    fn test_doc_mentions_all_keys() {
+        let doc = crate::cmd::JSON_OUTPUT_DOC;
+        let mut keys = std::collections::BTreeSet::<String>::new();
+
+        // A transactions report with every optional part filled in
+        let mut deltas = deltas_by_sec();
+        deltas.insert("QUX".to_string(), txs_to_delta_list(&vec![
+            TTx{sec: "QUX".to_string(), t_day: 1, act: A::Buy, shares: gez!(4), price: gez!(2),
+                comm: gez!(1), curr: Currency::usd(), fx_rate: gez!(1.5), ..def()}.x(),
+            TTx{sec: "QUX".to_string(), t_day: 2, act: A::Split,
+                split: Some(SplitRatio::parse("2-for-1").unwrap()), ..def()}.x(),
+            TTx{sec: "QUX".to_string(), t_day: 50, act: A::Sell, shares: gez!(8), price: gez!(0.5),
+                ..def()}.x(),
+            TTx{sec: "QUX".to_string(), t_day: 51, act: A::Buy, shares: gez!(2), price: gez!(0.5),
+                ..def()}.x(),
+        ]));
+        let report = build_transactions_report(&deltas, Filters::default(), None, true);
+        let report_v = to_value(&report);
+        let rows = report_v["securities"].as_array().unwrap().iter()
+            .flat_map(|s| s["rows"].as_array().unwrap().iter()).collect::<Vec<_>>();
+        for field in ["fx", "commission_fx", "superficial_loss", "split"] {
+            assert!(rows.iter().any(|r| !r[field].is_null()), "No row with {field}");
+        }
+        collect_keys(&report_v, &mut keys);
+
+        let as_of = date(2021, Month::December, 31);
+        let holdings = get_holdings_as_of(&deltas_by_sec(), as_of);
+        let mut report = build_holdings_report(&holdings, as_of, Filters::default());
+        // Reserved fields
+        report.errors[0].source =
+            Some(super::IssueSource { file: "x.csv".to_string(), line: 2 });
+        collect_keys(&to_value(&report), &mut keys);
+
+        for k in ["potentially_over_applied", "commission_fx", "yearly_max", "as_of", "line"] {
+            assert!(keys.contains(k), "{k} not in {keys:?}");
+        }
+        let undocumented: Vec<&String> =
+            keys.iter().filter(|k| !doc.contains(&format!("\"{k}\""))).collect();
+        assert!(undocumented.is_empty(),
+                "Not documented in docs/json-output.md: {undocumented:?}");
+        assert!(doc.contains(&format!("Schema version: **{}**", super::SCHEMA_VERSION)));
+    }
 }
