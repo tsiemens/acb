@@ -86,6 +86,43 @@ fn paint_cell(s: &str, style: Option<&CellStyle>) -> String {
     }
 }
 
+/// For any string s, splits it so that it will fit into a column
+/// of width `max_width`.
+/// Newlines are respected. Only breaks across words, so if there
+/// are any words longer than max_width, they will force the
+/// line-width to exceed the max.
+pub(crate) fn wrap_str_to_width(s: &str, max_width: usize) -> String {
+    let mut new_lines = Vec::<String>::new();
+    for line in s.split("\n") {
+        if line.len() > max_width {
+            let mut new_line = String::new();
+            let words = line.split(" ");
+            for word in words {
+                if new_line.is_empty() {
+                    new_line += word;
+                } else {
+                    if (new_line.len() + 1 + word.len()) > max_width {
+                        // We need to wrap here.
+                        new_lines.push(new_line);
+                        new_line = word.to_string();
+                    } else {
+                        new_line += " ";
+                        new_line += word;
+                    }
+                }
+            }
+
+            if !new_line.is_empty() {
+                new_lines.push(new_line);
+            }
+        } else {
+            new_lines.push(line.to_string());
+        }
+    }
+
+    new_lines.join("\n")
+}
+
 struct CellBorder {
     top: char,
     bottom: char,
@@ -188,13 +225,17 @@ impl AcbWriter for TextWriter {
         );
         let n_rows = table_model.rows.len();
         for (row_idx, row) in table_model.rows.iter().enumerate() {
-            if color {
-                table_bldr.push_record(row.iter().enumerate().map(|(col, cell)| {
-                    paint_cell(cell, styles.cells.get(&(row_idx, col)))
-                }));
-            } else {
-                table_bldr.push_record(row);
-            }
+            table_bldr.push_record(row.iter().enumerate().map(|(col, cell)| {
+                let cell = match styles.column_wrap_widths.get(&col) {
+                    Some(width) => wrap_str_to_width(cell, *width),
+                    None => cell.clone(),
+                };
+                if color {
+                    paint_cell(&cell, styles.cells.get(&(row_idx, col)))
+                } else {
+                    cell
+                }
+            }));
         }
 
         let footer_sep_row: Option<usize> = if table_model.footer.len() > 0 {
@@ -333,7 +374,7 @@ mod tests {
         util::rw::WriteHandle,
     };
 
-    use super::TextWriter;
+    use super::{wrap_str_to_width, TextWriter};
 
     fn strip_ansi(s: &str) -> String {
         regex::Regex::new("\x1b\\[[0-9;]*m").unwrap().replace_all(s, "").to_string()
@@ -364,6 +405,7 @@ mod tests {
                         Some(CellKind::Loss),
                     ]),
                 )]),
+                column_wrap_widths: HashMap::from([(2, 5)]),
             },
         }
     }
@@ -393,7 +435,35 @@ mod tests {
         assert!(colored.contains("\x1b[33m(SfL -$20.00; 1/1)\x1b[0m"));
         // Each line of the multi-line cell is styled individually.
         assert!(colored.contains("\x1b[33m-$20.00 *\x1b[0m"));
-        assert!(colored.contains("\x1b[2msome memo\x1b[0m"));
+        // The memo is wrapped, and each line styled
+        assert!(colored.contains("\x1b[2msome\x1b[0m"));
+        assert!(colored.contains("\x1b[2mmemo\x1b[0m"));
         assert!(colored.contains("\x1b[31m[!] an error\x1b[0m"));
+    }
+
+    #[test]
+    fn test_wrap_str_to_width() {
+        assert_eq!(wrap_str_to_width("", 10).as_str(), "");
+        assert_eq!(wrap_str_to_width("Bla", 10).as_str(), "Bla");
+        assert_eq!(wrap_str_to_width("  Bla  ", 10).as_str(), "  Bla  ");
+        assert_eq!(wrap_str_to_width("Bla\n  ", 10).as_str(), "Bla\n  ");
+        assert_eq!(wrap_str_to_width("Bla\nbla", 10).as_str(), "Bla\nbla");
+
+        assert_eq!(
+            wrap_str_to_width("Verylongword\nbla", 5).as_str(),
+            "Verylongword\nbla"
+        );
+        assert_eq!(
+            wrap_str_to_width("Verylongword bla", 5).as_str(),
+            "Verylongword\nbla"
+        );
+        assert_eq!(
+            wrap_str_to_width("Bla Verylongword", 5).as_str(),
+            "Bla\nVerylongword"
+        );
+        assert_eq!(
+            wrap_str_to_width("Bla1 bla2 bla3 bla4", 10).as_str(),
+            "Bla1 bla2\nbla3 bla4"
+        );
     }
 }
