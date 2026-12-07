@@ -519,6 +519,7 @@ fn delta_for_tx(
         post_status: Rc::new(new_status),
         capital_gain: capital_gains,
         sfl: sfl_info,
+        display_only: false,
     };
 
     Ok((delta, txs_to_inject))

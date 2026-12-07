@@ -73,6 +73,7 @@ fn get_delta(td: Td) -> TxDelta {
         }),
         capital_gain: None,
         sfl: None,
+        display_only: false,
     }
 }
 
