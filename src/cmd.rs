@@ -4,7 +4,7 @@ use std::{path::PathBuf, process::ExitCode};
 use clap::{CommandFactory, FromArgMatches, Parser, ValueEnum};
 use time::Date;
 
-use crate::app::run_acb_app_to_console;
+use crate::app::{run_acb_app_to_console, OutputFormat};
 use crate::fx::io::{CsvRatesCache, JsonRemoteRateLoader, RateLoader};
 use crate::portfolio::io::tx_csv::TxCsvParseOptions;
 use crate::portfolio::AffiliateFilter;
@@ -207,11 +207,28 @@ pub struct Args {
     #[arg(short = 'z', long, value_name = "ZIP_FILE")]
     pub csv_output_zip: Option<String>,
 
+    /// Output format for stdout. (--help for more)
+    ///
+    /// "text" prints console tables.
+    ///
+    /// "csv" prints the same tables as a single CSV stream. Each table starts
+    /// with a one-cell title record and any "[!] <error>" records, followed
+    /// by its header, rows, footer and notes, and ends with a blank line.
+    /// Cells are the same as in the -d/-z files, and --print-full-values
+    /// applies. The "[!] There are errors..." summary goes to stderr.
+    ///
+    /// Only applies to stdout, so cannot be used with -d/-z, which always
+    /// write CSV files. With --summarize-before (which always prints CSV),
+    /// only "csv" and "text" are allowed, and they make no difference.
+    #[arg(long, value_enum, value_name = "FORMAT", default_value_t = FormatArg::Text)]
+    pub format: FormatArg,
+
     /// When to colour the output tables.
     ///
     /// "auto" colours only when stdout is a terminal, and respects the
     /// NO_COLOR, CLICOLOR and CLICOLOR_FORCE environment variables.
-    /// CSV output (-d/-z, --summarize-before) is never coloured.
+    /// CSV output (--format csv, -d/-z, --summarize-before) is never
+    /// coloured.
     #[arg(long, value_enum, value_name = "WHEN", default_value_t = ColorWhen::Auto)]
     pub color: ColorWhen,
 
@@ -222,6 +239,35 @@ pub struct Args {
     ///   Windows: %APPDATA%\acb\acb-config.json
     #[arg(long, verbatim_doc_comment)]
     pub config: Option<PathBuf>,
+}
+
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FormatArg {
+    Text,
+    Csv,
+}
+
+impl From<FormatArg> for OutputFormat {
+    fn from(f: FormatArg) -> Self {
+        match f {
+            FormatArg::Text => OutputFormat::Text,
+            FormatArg::Csv => OutputFormat::Csv,
+        }
+    }
+}
+
+/// Checks combinations of --format with other args, which clap can't express
+/// (since they depend on the value of --format).
+fn validate_format_args(args: &Args) -> Result<(), String> {
+    if args.format != FormatArg::Text
+        && (args.csv_output_dir.is_some() || args.csv_output_zip.is_some())
+    {
+        return Err(
+            "--format only applies to stdout; -d/-z always write CSV files"
+                .to_string(),
+        );
+    }
+    Ok(())
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -353,6 +399,10 @@ pub fn command_main() -> Result<(), ExitCode> {
 
     let args = parse_args();
 
+    if let Err(e) = validate_format_args(&args) {
+        Args::command().error(clap::error::ErrorKind::ArgumentConflict, e).exit();
+    }
+
     if args.verbose {
         crate::log::set_verbose(true);
     }
@@ -402,7 +452,9 @@ pub fn command_main() -> Result<(), ExitCode> {
         csv_output_dir: args.csv_output_dir,
         csv_output_zip: args.csv_output_zip,
         csv_parse_options: csv_parse_options,
-        text_color: stdout_color_enabled(args.color),
+        text_color: args.format == FormatArg::Text
+            && stdout_color_enabled(args.color),
+        output_format: args.format.into(),
     };
 
     if let Some(sum_before_date_str) = args.summarize_before {
@@ -456,7 +508,12 @@ pub fn command_main() -> Result<(), ExitCode> {
 
 #[cfg(test)]
 mod tests {
-    use super::{color_when_from_raw_args, csv_readers_from_args, ColorWhen};
+    use clap::Parser;
+
+    use super::{
+        color_when_from_raw_args, csv_readers_from_args, validate_format_args, Args,
+        ColorWhen,
+    };
     use crate::util::rw::DescribedReader;
 
     fn args(a: &[&str]) -> Vec<String> {
@@ -521,5 +578,49 @@ mod tests {
         assert_eq!(f(&["acb", "--color"]), None);
         // After "--", args are positional
         assert_eq!(f(&["acb", "--", "--color=always"]), None);
+    }
+
+    fn validate_format(a: &[&str]) -> Result<(), String> {
+        let args = Args::try_parse_from(a).map_err(|e| e.to_string())?;
+        validate_format_args(&args)
+    }
+
+    #[test]
+    fn test_validate_format_args() {
+        assert_eq!(validate_format(&["acb", "x.csv"]), Ok(()));
+        assert_eq!(
+            validate_format(&["acb", "--format", "csv", "x.csv"]),
+            Ok(())
+        );
+        assert_eq!(
+            validate_format(&["acb", "--format=text", "-d", "o", "x.csv"]),
+            Ok(())
+        );
+        let dz_err = Err(
+            "--format only applies to stdout; -d/-z always write CSV files"
+                .to_string(),
+        );
+        assert_eq!(
+            validate_format(&["acb", "--format", "csv", "-d", "o", "x.csv"]),
+            dz_err
+        );
+        assert_eq!(
+            validate_format(&["acb", "--format", "csv", "-z", "o.zip", "x.csv"]),
+            dz_err
+        );
+        // Summary output is already CSV
+        assert_eq!(
+            validate_format(&[
+                "acb",
+                "--format",
+                "csv",
+                "--summarize-before",
+                "2020-01-01",
+                "x.csv"
+            ]),
+            Ok(())
+        );
+        // Not a valid format
+        assert!(validate_format(&["acb", "--format", "xml", "x.csv"]).is_err());
     }
 }

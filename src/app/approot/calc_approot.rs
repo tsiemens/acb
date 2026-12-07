@@ -495,10 +495,7 @@ fn write_render_result(
     }
 
     if all_secs_with_errors.len() > 0 {
-        println!(
-            "\n[!] There are errors for the following securities: {}",
-            all_secs_with_errors.join(", ")
-        );
+        writer.print_errors_summary(&all_secs_with_errors);
     }
 
     writer.finish()

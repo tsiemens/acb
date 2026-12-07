@@ -23,6 +23,17 @@ use crate::{
 
 pub type Error = String;
 
+/// The format of output written to stdout.
+/// Does not apply to -d/-z (csv_output_dir/zip), which always write CSV files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum OutputFormat {
+    /// Console tables
+    #[default]
+    Text,
+    /// All tables in a single CSV stream (see CsvStreamWriter)
+    Csv,
+}
+
 pub struct Options {
     pub affiliate_render_filter: Option<AffiliateFilter>,
     /// Only render securities matching this (unanchored) regex.
@@ -43,6 +54,7 @@ pub struct Options {
     pub csv_parse_options: TxCsvParseOptions,
     /// Add ANSI colours to console text tables. Ignored for CSV output.
     pub text_color: bool,
+    pub output_format: OutputFormat,
 }
 
 impl Options {
@@ -66,6 +78,7 @@ impl Default for Options {
             csv_output_zip: None,
             csv_parse_options: TxCsvParseOptions::default(),
             text_color: false,
+            output_format: OutputFormat::default(),
         }
     }
 }

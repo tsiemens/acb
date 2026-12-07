@@ -35,6 +35,90 @@ fn print_render_table_to_csv<W: std::io::Write>(
     Ok(())
 }
 
+/// Writes all tables to a single CSV stream (e.g. stdout), for viewing and
+/// piping into simple tools. The output is not one rectangular table.
+///
+/// Each table is written as:
+///
+/// ```text
+/// <title>              <- one-cell record
+/// [!] <error>          <- one-cell record per error (if any)
+/// <header>
+/// <rows...>
+/// <footer>             <- if any
+/// <note>               <- one-cell record per note
+///                      <- blank line
+/// ```
+///
+/// Cells are the same display strings as the per-file CsvWriter output.
+pub struct CsvStreamWriter {
+    csv_w: csv::Writer<WriteHandle>,
+    /// Shares the stream of csv_w, for writing outside of the csv writer.
+    raw_w: WriteHandle,
+    /// Where the errors summary is printed, so as to not pollute the CSV.
+    err_w: WriteHandle,
+}
+
+impl CsvStreamWriter {
+    pub fn new(w: WriteHandle, err_w: WriteHandle) -> CsvStreamWriter {
+        CsvStreamWriter {
+            raw_w: w.clone(),
+            csv_w: csv::WriterBuilder::new()
+                .has_headers(false)
+                .flexible(true)
+                .from_writer(w),
+            err_w,
+        }
+    }
+
+    fn write_blank_line(&mut self) -> Result<(), super::model::Error> {
+        // The csv writer would quote an empty record, so write directly.
+        self.csv_w.flush().map_err(|e| e.to_string())?;
+        io::Write::write_all(&mut self.raw_w, b"\n").map_err(|e| e.to_string())
+    }
+}
+
+impl AcbWriter for CsvStreamWriter {
+    fn print_render_table(
+        &mut self,
+        table_title: &str,
+        _csv_file_name: &str,
+        table_model: &crate::portfolio::render::RenderTable,
+    ) -> Result<(), super::model::Error> {
+        let map_err = |e: csv::Error| e.to_string();
+        let w = &mut self.csv_w;
+        w.write_record([table_title]).map_err(map_err)?;
+        for err in &table_model.errors {
+            w.write_record([format!("[!] {err}")]).map_err(map_err)?;
+        }
+        w.write_record(&table_model.header).map_err(map_err)?;
+        for row in &table_model.rows {
+            w.write_record(row).map_err(map_err)?;
+        }
+        if !table_model.footer.is_empty() {
+            w.write_record(&table_model.footer).map_err(map_err)?;
+        }
+        for note in &table_model.notes {
+            w.write_record([note]).map_err(map_err)?;
+        }
+        self.write_blank_line()
+    }
+
+    fn print_errors_summary(&mut self, secs_with_errors: &[String]) {
+        let _ = io::Write::write_fmt(
+            &mut self.err_w,
+            format_args!(
+                "[!] There are errors for the following securities: {}\n",
+                secs_with_errors.join(", ")
+            ),
+        );
+    }
+
+    fn finish(mut self: Box<Self>) -> Result<(), super::model::Error> {
+        self.csv_w.flush().map_err(|e| e.to_string())
+    }
+}
+
 pub struct Utf8FileContent {
     pub file_name: String,
     pub content: String,
@@ -198,5 +282,63 @@ impl AcbWriter for CsvZipWriter {
                 .map_err(|e| format!("Failed to write zip data: {}", e))
         })?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        app::outfmt::model::AcbWriter, portfolio::render::RenderTable,
+        util::rw::WriteHandle,
+    };
+
+    use super::CsvStreamWriter;
+
+    fn svec(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn test_csv_stream_writer() {
+        let (wh, buff) = WriteHandle::string_buff_write_handle();
+        let (err_wh, err_buff) = WriteHandle::string_buff_write_handle();
+        let mut w: Box<dyn AcbWriter> = Box::new(CsvStreamWriter::new(wh, err_wh));
+
+        let t1 = RenderTable {
+            header: svec(&["A", "B", "Memo"]),
+            rows: vec![svec(&["1", "$2.00", "multi\nline, memo"])],
+            footer: svec(&["", "Total", "$2.00"]),
+            notes: svec(&["a note"]),
+            errors: svec(&["bad thing"]),
+            ..Default::default()
+        };
+        let t2 = RenderTable {
+            header: svec(&["Year", "Capital Gains"]),
+            rows: vec![svec(&["2020", "$1.00"])],
+            ..Default::default()
+        };
+        w.print_render_table("Transactions for FOO", "FOO.csv", &t1).unwrap();
+        w.print_render_table("Aggregate Gains", "aggregate-gains.csv", &t2).unwrap();
+        w.print_errors_summary(&svec(&["FOO"]));
+        w.finish().unwrap();
+
+        assert_eq!(
+            buff.borrow_mut().export_string(),
+            "Transactions for FOO\n\
+             [!] bad thing\n\
+             A,B,Memo\n\
+             1,$2.00,\"multi\nline, memo\"\n\
+             ,Total,$2.00\n\
+             a note\n\
+             \n\
+             Aggregate Gains\n\
+             Year,Capital Gains\n\
+             2020,$1.00\n\
+             \n"
+        );
+        assert_eq!(
+            err_buff.borrow_mut().export_string(),
+            "[!] There are errors for the following securities: FOO\n"
+        );
     }
 }

@@ -15,7 +15,9 @@ use crate::{
 use std::io::Write;
 
 // Re-exports for all callers
-pub use crate::app::approot::approot_common::{AppRenderMode, Options};
+pub use crate::app::approot::approot_common::{
+    AppRenderMode, Options, OutputFormat,
+};
 pub use crate::app::approot::calc_approot::{
     AppRenderResult, ByAffiliateCalcRenderVariants, CalcRenderOutput,
     CalcRenderVariant,
@@ -116,9 +118,19 @@ fn make_console_writer(
             zip_path,
         )))
     } else {
-        Ok(Box::new(super::outfmt::text::TextWriter::new_with_color(
-            WriteHandle::stdout_write_handle(),
-            options.text_color,
-        )))
+        match options.output_format {
+            OutputFormat::Text => {
+                Ok(Box::new(super::outfmt::text::TextWriter::new_with_color(
+                    WriteHandle::stdout_write_handle(),
+                    options.text_color,
+                )))
+            }
+            OutputFormat::Csv => {
+                Ok(Box::new(super::outfmt::csv::CsvStreamWriter::new(
+                    WriteHandle::stdout_write_handle(),
+                    err_printer.clone(),
+                )))
+            }
+        }
     }
 }
