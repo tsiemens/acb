@@ -120,7 +120,8 @@ async fn run_acb_app_summary_to_model(
     .map_err(|e| AppSummaryError {
         general_error: Some(e),
         sec_errors: HashMap::new(),
-    })?;
+    })?
+    .deltas_by_sec;
 
     let mut deltas_by_sec = HashMap::<Security, Vec<TxDelta>>::new();
     let mut delta_errors = HashMap::new();

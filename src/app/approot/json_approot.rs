@@ -12,7 +12,8 @@ use crate::{
         config::AcbConfig,
         outfmt::json::{
             build_fatal_error_report, build_holdings_report,
-            build_transactions_report, json_filters, write_report, Report,
+            build_transactions_report, duplicate_tx_warnings, json_filters,
+            write_report, Report,
         },
     },
     fx::io::RateLoader,
@@ -30,7 +31,7 @@ pub async fn run_acb_app_to_json_report(
     err_printer: WriteHandle,
 ) -> Result<Report, Error> {
     if let Some(as_of) = options.holdings_as_of {
-        let holdings = run_acb_app_to_holdings_model(
+        let (holdings, duplicate_txs) = run_acb_app_to_holdings_model(
             as_of,
             csv_file_readers,
             options,
@@ -39,14 +40,13 @@ pub async fn run_acb_app_to_json_report(
             err_printer,
         )
         .await?;
-        return Ok(build_holdings_report(
-            &holdings,
-            as_of,
-            json_filters(options),
-        ));
+        let mut report =
+            build_holdings_report(&holdings, as_of, json_filters(options));
+        report.warnings = duplicate_tx_warnings(&duplicate_txs);
+        return Ok(report);
     }
 
-    let deltas_by_sec = run_acb_app_to_filtered_delta_models(
+    let models = run_acb_app_to_filtered_delta_models(
         csv_file_readers,
         &options.csv_parse_options,
         config,
@@ -57,15 +57,17 @@ pub async fn run_acb_app_to_json_report(
     )
     .await?;
     let deltas_by_sec = apply_affiliate_render_filter(
-        deltas_by_sec,
+        models.deltas_by_sec,
         options.affiliate_render_filter.as_ref(),
     );
-    Ok(build_transactions_report(
+    let mut report = build_transactions_report(
         &deltas_by_sec,
         json_filters(options),
         options.date_render_filter.as_ref(),
         options.render_total_costs,
-    ))
+    );
+    report.warnings = duplicate_tx_warnings(&models.duplicate_txs);
+    Ok(report)
 }
 
 /// Writes the JSON report to `out`.

@@ -28,6 +28,11 @@ BAR,2024-06-01,2024-06-03,Sell,9,2,,CAD,,,(R),
 
 /// Runs the app with --format json, and returns (parsed document, is_ok).
 fn run(options: Options, csv: &str) -> (Value, bool, String) {
+    run_files(options, &[("test.csv", csv)])
+}
+
+/// Like run, with multiple (name, contents) CSV files.
+fn run_files(options: Options, csvs: &[(&str, &str)]) -> (Value, bool, String) {
     let (out, out_buff) = WriteHandle::string_buff_write_handle();
     let (err, err_buff) = WriteHandle::string_buff_write_handle();
     let mut rate_loader = RateLoader::new(
@@ -36,8 +41,12 @@ fn run(options: Options, csv: &str) -> (Value, bool, String) {
         JsonRemoteRateLoader::new_boxed(UnusableHttpRequester::new_boxed()),
         err.clone(),
     );
-    let readers =
-        vec![DescribedReader::from_string("test.csv".to_string(), csv.to_string())];
+    let readers = csvs
+        .iter()
+        .map(|(name, csv)| {
+            DescribedReader::from_string(name.to_string(), csv.to_string())
+        })
+        .collect();
     let options = Options {
         output_format: OutputFormat::Json,
         ..options
@@ -232,4 +241,75 @@ fn test_json_fatal_error() {
     assert!(msg.contains("notadate"), "{msg}");
     // Also on stderr
     assert!(err_text.contains(msg), "{err_text}");
+}
+
+#[test]
+fn test_json_duplicate_tx_warnings() {
+    // No duplicates in CSV
+    let (doc, _, err) = run(Options::default(), CSV);
+    assert_eq!(doc["warnings"], json!([]));
+    assert!(!err.contains("Duplicate"), "{err}");
+
+    // The same file twice. Every row is duplicated.
+    let (doc, ok, err) =
+        run_files(Options::default(), &[("a.csv", CSV), ("b.csv", CSV)]);
+    assert!(ok);
+    let warnings = doc["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 8);
+    assert_eq!(
+        warnings[0],
+        json!({
+            "scope": "security",
+            "security": "FOO",
+            "affiliate": "Default",
+            "date": "2023-01-05",
+            "source": {"file": "a.csv", "line": 2},
+            "message": "Duplicate transaction (2 identical rows): \
+                FOO Buy of 100 shares, settled 2023-01-05: a.csv line 2, b.csv line 2",
+        })
+    );
+    assert_eq!(warnings[4]["affiliate"], json!("Spouse"));
+    assert_eq!(warnings[6]["affiliate"], json!("Default (R)"));
+    // Also printed to stderr
+    assert_eq!(err.matches("Warning: Duplicate transaction").count(), 8);
+    assert!(err.contains("--no-dup-warnings"));
+
+    // Warnings are not filtered by render filters
+    let (doc, _, _) = run_files(
+        Options {
+            security_render_filter: Some(Regex::new("BAR").unwrap()),
+            ..Options::default()
+        },
+        &[("a.csv", CSV), ("b.csv", CSV)],
+    );
+    assert_eq!(doc["warnings"].as_array().unwrap().len(), 8);
+
+    // Holdings report
+    let (doc, _, _) = run_files(
+        Options {
+            holdings_as_of: Some(parse_standard_date("2024-12-31").unwrap()),
+            ..Options::default()
+        },
+        &[("a.csv", CSV), ("b.csv", CSV)],
+    );
+    assert_eq!(doc["warnings"].as_array().unwrap().len(), 8);
+
+    // An overlapping file, with one row differing only by memo
+    let overlap = "\
+security,trade date,settlement date,action,shares,amount/share,currency,exchange rate,commission,memo
+FOO,2023-01-03,2023-01-05,Buy,100,10,USD,1.35,5,first
+FOO,2023-06-01,2023-06-05,Sell,40,12,USD,1.3,,other
+";
+    let (doc, _, _) =
+        run_files(Options::default(), &[("a.csv", CSV), ("b.csv", overlap)]);
+    let warnings = doc["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(warnings[0]["date"], json!("2023-01-05"));
+
+    // Silenced
+    let mut options = Options::default();
+    options.csv_parse_options.warn_duplicate_txs = false;
+    let (doc, _, err) = run_files(options, &[("a.csv", CSV), ("b.csv", CSV)]);
+    assert_eq!(doc["warnings"], json!([]));
+    assert!(!err.contains("Duplicate"), "{err}");
 }

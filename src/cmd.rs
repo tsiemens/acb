@@ -112,6 +112,18 @@ pub struct Args {
     #[arg(long)]
     pub date_fmt: Option<String>,
 
+    /// Do not warn about duplicate transaction rows. (--help for more)
+    ///
+    /// By default, a warning is printed for each set of rows (across all
+    /// CSV files) which are identical in every column, including the memo.
+    /// These usually come from loading overlapping broker exports, which
+    /// would apply the same transactions more than once.
+    ///
+    /// Duplicates are still processed normally. To mark real identical
+    /// transactions as distinct without this flag, give them different memos.
+    #[arg(long, default_value_t = false)]
+    pub no_dup_warnings: bool,
+
     /// Print all digits in output values
     #[arg(long, default_value_t = false)]
     pub print_full_values: bool,
@@ -463,6 +475,7 @@ pub fn command_main() -> Result<(), ExitCode> {
             },
             None => None,
         },
+        warn_duplicate_txs: !args.no_dup_warnings,
     };
 
     let mut options = crate::app::Options {

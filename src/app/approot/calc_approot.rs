@@ -10,7 +10,7 @@ use crate::portfolio::date_filter::{
 use crate::portfolio::Affiliate;
 use crate::util::date::DateRange;
 use crate::{
-    app::approot::approot_common::{self, AppRenderMode, Error},
+    app::approot::approot_common::{self, AppRenderMode, DeltaModels, Error},
     fx::io::RateLoader,
     portfolio::{
         bookkeeping::DeltaListResult,
@@ -204,6 +204,7 @@ pub(crate) fn gains_total_label(date_render_filter: Option<&DateRange>) -> Strin
 ///
 /// Filtering is applied only after all calculations are complete, so that
 /// it only affects what gets rendered (including aggregate gains and costs).
+/// The duplicate tx warnings are not filtered.
 pub async fn run_acb_app_to_filtered_delta_models(
     csv_file_readers: Vec<DescribedReader>,
     csv_parse_options: &TxCsvParseOptions,
@@ -212,8 +213,8 @@ pub async fn run_acb_app_to_filtered_delta_models(
     date_render_filter: Option<&DateRange>,
     rate_loader: &mut RateLoader,
     err_printer: WriteHandle,
-) -> Result<HashMap<Security, DeltaListResult>, Error> {
-    let mut deltas_results_by_sec = approot_common::run_acb_app_to_delta_models(
+) -> Result<DeltaModels, Error> {
+    let mut models = approot_common::run_acb_app_to_delta_models(
         csv_file_readers,
         csv_parse_options,
         config,
@@ -223,13 +224,13 @@ pub async fn run_acb_app_to_filtered_delta_models(
     .await?;
 
     if let Some(sec_filter) = security_render_filter {
-        deltas_results_by_sec.retain(|sec, _| sec_filter.is_match(sec));
+        models.deltas_by_sec.retain(|sec, _| sec_filter.is_match(sec));
     }
     if let Some(range) = date_render_filter {
-        deltas_results_by_sec =
-            filter_delta_results_to_date_range(deltas_results_by_sec, range);
+        models.deltas_by_sec =
+            filter_delta_results_to_date_range(models.deltas_by_sec, range);
     }
-    Ok(deltas_results_by_sec)
+    Ok(models)
 }
 
 /// Applies the affiliate render filter as done for AppRenderMode::Default.
@@ -269,7 +270,8 @@ pub async fn run_acb_app_to_render_model(
         rate_loader,
         err_printer,
     )
-    .await?;
+    .await?
+    .deltas_by_sec;
 
     Ok(render_filtered_delta_models(
         deltas_results_by_sec,

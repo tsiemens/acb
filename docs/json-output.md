@@ -73,8 +73,11 @@ Schema version: **1**
 - `filters`: an echo of the render filters (see below).
 - `errors`: if non-empty, some or all results can't be trusted. This includes a
   copy of every security's `errors`. Check this rather than the exit code.
-- `warnings`: reserved, and always empty in schema version 1. Warnings (e.g.
-  unrecognized CSV columns) are printed to stderr.
+- `warnings`: problems which don't stop processing, but may make results
+  wrong. Currently, these are only duplicate transactions (see
+  [Issues](#issues-errors-and-warnings)). They are also printed to stderr, as
+  are other warnings (e.g. unrecognized CSV columns), which are not included
+  here. Warnings are not affected by the render filters.
 
 ### Filters
 
@@ -323,21 +326,35 @@ affiliate's last transaction in the security, on or before `as_of`.
 <Issue> = {
   "scope": "global" | "security",
   "security": "FOO" | null,
-  "affiliate": null,
+  "affiliate": "Spouse" | null,
   "date": "2024-05-01" | null,
-  "source": null,
+  "source": { "file": "txs.csv", "line": 5 } | null,
   "message": "..."
 }
 ```
 
 | Field | Description |
 |-------|-------------|
-| `scope` | `security`: the results of that security can't be trusted. `global`: processing failed entirely (e.g. a CSV parse or FX rate load failure), and the results are empty. |
+| `scope` | `security`: the issue is about that security (for errors, its results can't be trusted). `global`: for errors, processing failed entirely (e.g. a CSV parse or FX rate load failure), and the results are empty. |
 | `security` | The security, for `security` scope. |
-| `affiliate` | Reserved. Always null in schema version 1. |
-| `date` | The settlement date of the failing transaction, if known. |
-| `source` | Reserved for the source file and line (`{ "file": "...", "line": N }`). Always null in schema version 1. |
+| `affiliate` | The affiliate of the transaction, for warnings. Always null for errors. |
+| `date` | The settlement date of the failing (or warned about) transaction, if known. |
+| `source` | Where the transaction was read from, for warnings: the input `file` (as given on the command line, or `<stdin>`) and its 1-based `line` (the header is line 1). Always null for errors. |
 | `message` | A human-readable message. |
+
+### Duplicate transaction warnings
+
+A warning is added for each set of rows (across all input files) which are
+identical in every column, memo included. These usually come from loading
+overlapping broker exports, which apply the same transactions more than once.
+Real identical trades are possible, so all copies are still applied.
+
+`source` is the first copy (in load order), and `message` lists the file and
+line of every copy. Rows are compared after symbol renames from the config and
+FX rate loading, and numbers are compared by value (`10` equals `10.00`).
+
+To mark real identical trades as distinct, give them different memos. To
+disable these warnings entirely, use `--no-dup-warnings`.
 
 ## Exit code
 
