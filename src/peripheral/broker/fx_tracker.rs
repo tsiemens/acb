@@ -5,9 +5,40 @@ use time::Date;
 
 use crate::{
     peripheral::sheet_common::SheetParseError,
-    portfolio::{Currency, TxAction},
+    portfolio::{Currency, Security, TxAction},
     util::decimal::is_positive,
 };
+
+/// The signed change in held cash (in the trade's currency) from a trade with
+/// a value of `total` (shares * amount per share), excluding commission.
+/// Buys spend cash. Any other action (Sells, or broker actions treated as
+/// sells) receives it.
+pub fn trade_cash_delta(action: TxAction, total: Decimal) -> Decimal {
+    if action == TxAction::Buy {
+        -total
+    } else {
+        total
+    }
+}
+
+/// The FX security, action and number of shares for a tx which records a
+/// change of `amount` in the held `currency` (eg. USD.FX). The amount per
+/// share of such a tx is always 1.
+pub fn fx_holding_change(
+    currency: &Currency,
+    amount: Decimal,
+) -> Result<(Security, TxAction, Decimal), String> {
+    if currency != &Currency::usd() {
+        return Err(format!("FX currency {currency} not supported"));
+    }
+    let action = if is_positive(&amount) {
+        TxAction::Buy
+    } else {
+        TxAction::Sell
+    };
+    let security = currency.as_str().to_string() + ".FX";
+    Ok((security, action, amount.abs()))
+}
 
 use super::{Account, BrokerTx};
 
@@ -150,13 +181,9 @@ impl FxTracker {
         &mut self,
         tx: &BrokerTx,
     ) -> Result<(), SheetParseError> {
-        let mut amount = tx.amount_per_share * tx.num_shares;
-        if tx.action == TxAction::Buy {
-            // We're buying some stock with USD, so our reserve will decrease.
-            amount *= Decimal::NEGATIVE_ONE;
-        }
-
-        amount -= tx.commission;
+        let amount =
+            trade_cash_delta(tx.action, tx.amount_per_share * tx.num_shares)
+                - tx.commission;
 
         if amount.is_zero() {
             // This might happen for DIS actions, which get treated otherwise like
@@ -207,22 +234,9 @@ impl FxTracker {
         exchange_rate: Option<Decimal>,
         memo_extra: String,
     ) -> Result<BrokerTx, SheetParseError> {
-        let action = if is_positive(&amount) {
-            TxAction::Buy
-        } else {
-            TxAction::Sell
-        };
-        let (shares, amount_per_share) = match &currency {
-            c if c == &Currency::usd() => (amount.abs(), Decimal::one()),
-            _ => {
-                return Err(SheetParseError::new(
-                    row_num,
-                    format!("FX currency {currency} not supported"),
-                ));
-            }
-        };
+        let (security, action, shares) = fx_holding_change(&currency, amount)
+            .map_err(|e| SheetParseError::new(row_num, e))?;
 
-        let security = currency.as_str().to_string() + ".FX";
         let memo = format!("{}; {}", account.memo_str(), memo_extra);
 
         Ok(BrokerTx {
@@ -234,7 +248,7 @@ impl FxTracker {
             // else we'll have incorrect balances.
             settlement_date_and_time: trade_date_and_time.clone(),
             action: action,
-            amount_per_share: amount_per_share,
+            amount_per_share: Decimal::one(),
             num_shares: shares,
             commission: Decimal::ZERO,
             currency: currency,
