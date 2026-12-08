@@ -52,6 +52,11 @@ path = "src/bin/csv_merge.rs"
 required-features = []
 
 [[bin]]
+name = "fx-gen"
+path = "src/bin/fx_gen.rs"
+required-features = []
+
+[[bin]]
 name = "questrade-statement-fmv"
 path = "src/bin/questrade_statement_fmv.rs"
 required-features = [ "pdf_parse" ]
