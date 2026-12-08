@@ -587,7 +587,14 @@ pub fn txs_to_delta_list(txs: &Vec<Tx>) -> DeltaListResult {
         let tx_affilliate = &active_txs[i].affiliate;
         let (delta, m_new_txs) = match delta_for_tx(i, &active_txs, &ptf_statuses) {
             Ok(tup) => tup,
-            Err(e) => {
+            Err(mut e) => {
+                if let Some(trace) = super::balance_trace::oversell_balance_trace(
+                    i,
+                    &active_txs,
+                    &ptf_statuses,
+                ) {
+                    e = format!("{e}\n{trace}");
+                }
                 return DeltaListResult(Err(TxDeltaListError {
                     partial_deltas: deltas,
                     err_msg: e,
